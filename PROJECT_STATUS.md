@@ -1,5 +1,10 @@
 # 專案狀態與接續紀錄
 
+## 2026-12-13 M0-B Google 沙盒續測
+
+- 共用桌面目前的 Drive 工作階段可見沙盒外的私人檔案。現有探針的 `drive.readonly` 涵蓋整個授權帳號，因此已請使用者在獨立瀏覽工作階段登入只含合成資料的 Gmail。先用部署者建立基線，接著使用第二個獨立帳號驗證測試檔分享及撤權前後的同一連結。
+- Node.js v24.22.3 執行 `node --test handoff/m0-b/probe/check.mjs`，7 項通過、0 項失敗。Google 端登入身分、Drive 權限及撤權案例仍為 BLOCKED，本次未變更任何 Google 資源、共享、OAuth 或部署。M0-B 的進階判定維持 NO-GO，真實主管會議驗證仍待安全門檻通過。[M0-B 技術驗證紀錄](handoff/M0-B.md)
+
 ## 2026-12-13 合成資料版全流程重測與操作手冊
 
 - 以接續分支 `f66d383763a71dc7fc1a87094fc912baecc85ff2` 的程式，在各自獨立的暫存合成資料目錄重測。Node.js v24.22.3 執行 `node --test demo/*.test.mjs handoff/m0-b/probe/check.mjs`，22 項通過、0 項失敗，包含 15 項應用與 7 項本機探針。10 個模擬帳號的寫入測試亦通過。此次改動限操作手冊及交接文件。
