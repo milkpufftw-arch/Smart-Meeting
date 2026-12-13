@@ -1,21 +1,72 @@
 import assert from 'node:assert/strict';
 import { inflateRawSync } from 'node:zlib';
 import { test } from 'node:test';
-import { applyWorkspaceAction, finalizedRecord, workspaceView } from './domain.mjs';
+import { applyWorkspaceAction, finalizedRecord, finalNotification, meetingBlockHistory, reviewNotification, workspaceView } from './domain.mjs';
 import { meetingDocx } from './docx.mjs';
-import { sampleWorkspace } from './seed.mjs';
+import { sampleWorkspace, supervisorSpaceId } from './seed.mjs';
 
 const meetingId = 'december-supervisors';
 const now = Date.parse('2026-12-18T01:00:00Z');
 const deadline = '2026-12-18T03:00:00Z';
 
 function run(state, action, data, actor = 'xiaoan', time = now) {
-  return applyWorkspaceAction(state, actor, { action, revision: state.revision, meetingId, ...data }, time);
+  return applyWorkspaceAction(state, actor, { action, revision: state.revision, meetingId, spaceId: supervisorSpaceId, ...data }, time);
 }
 
 function submit(state) {
   return run(state, 'submitReview', { reviewerIds: ['xiaoan', 'yucheng'], deadline });
 }
+
+test('send-for-review notice reads the frozen deadline and only current eligible recipients', () => {
+  const initial = run(sampleWorkspace(), 'startMeeting');
+  assert.throws(() => reviewNotification(initial, 'xiaoan', meetingId, 1, now), /已停止收件/);
+  const ready = submit(initial);
+  const notice = (state, version, time = now) => reviewNotification(state, 'xiaoan', meetingId, version, time);
+  assert.deepEqual(notice(ready, 1), { number: 1, deadline: new Date(deadline).toISOString(), recipients: [
+    { id: 'xiaoan', name: '陳小安', email: 'xiaoan@example.test' },
+    { id: 'yucheng', name: '林宇承', email: 'yucheng@example.test' },
+  ] });
+  assert.throws(() => reviewNotification(ready, 'yucheng', meetingId, 1, now), /只有紀錄者/);
+  assert.throws(() => notice(ready, 1, Date.parse(deadline)), /回覆期限已到/);
+
+  const revoked = run(ready, 'saveSpaceMember', { memberId: 'yucheng' });
+  assert.deepEqual(notice(revoked, 1).recipients.map(({ id }) => id), ['xiaoan']);
+  assert.equal(revoked.meetings[0].reviews[0].roster.length, 2);
+  const returned = run(revoked, 'returnToMinutes');
+  const newDeadline = '2026-12-18T05:00:00.000Z';
+  const resubmitted = run(returned, 'submitReview', { reviewerIds: ['yiting'], deadline: newDeadline });
+  assert.throws(() => notice(resubmitted, 1), /已停止收件/);
+  assert.equal(notice(resubmitted, 2).deadline, new Date(newDeadline).toISOString());
+  assert.deepEqual(notice(resubmitted, 2).recipients.map(({ id }) => id), ['yiting']);
+  assert.throws(() => run(resubmitted, 'respond', { reviewNumber: 1, decision: 'confirmed' }, 'yiting'), /已停止收件/);
+});
+
+test('final notice requires a committed version and either officer, with current space members as targets', () => {
+  const ready = submit(run(sampleWorkspace(), 'startMeeting'));
+  const notice = (state, actor = 'xiaoan', version = 1) => finalNotification(state, actor, meetingId, version);
+  assert.throws(() => notice(ready), /正式定稿後才能準備通知/);
+  const at = Date.parse(deadline);
+  let state = run(ready, 'finalize', { reviewNumber: 1 }, 'yucheng', at);
+  state = run(state, 'saveMember', { name: '後來加入的讀者', email: 'later-reader@example.test' });
+  const reader = state.members.at(-1);
+  state = run(state, 'saveSpaceMember', { email: reader.email });
+  const expected = {
+    number: 1, at: new Date(at).toISOString(), defaultRecipientIds: ['xiaoan', 'yucheng', 'yiting'],
+    recipients: state.members.map(({ id, name, email }) => ({ id, name, email })),
+  };
+  assert.deepEqual(notice(state), expected);
+  assert.deepEqual(notice(state, 'yucheng'), expected);
+  assert.throws(() => notice(state, 'yiting'), /由主持人或紀錄者執行/);
+  assert.throws(() => notice(state, 'xiaoan', 2), /找不到這個定稿版本/);
+  assert.equal(finalizedRecord(state, reader.id, meetingId).version, notice(state).number);
+
+  state = run(state, 'saveSpaceMember', { memberId: 'yiting' });
+  state = run(state, 'saveMember', { memberId: reader.id, active: false });
+  assert.deepEqual(notice(state).recipients.map(({ id }) => id), ['xiaoan', 'yucheng']);
+  assert.deepEqual(notice(state).defaultRecipientIds, ['xiaoan', 'yucheng']);
+  assert.throws(() => finalizedRecord(state, 'yiting', meetingId), /找不到這場會議/);
+  assert.deepEqual(state.meetings[0].reviews[0].roster.map(({ id }) => id), ['xiaoan', 'yucheng']);
+});
 
 test('the preparation snapshot and rectangular cell text survive editing and resubmission', () => {
   const original = sampleWorkspace();
@@ -85,7 +136,8 @@ test('separate blocks save from a shared baseline and lost responses can be retr
   assert.notEqual(first.meetings[0].document.blocks[4].text, secondEdit.text);
   assert.throws(() => save(first, 'yucheng', [edit('nov-notes', '另一場的區塊')]), /區塊已移除或變更/);
 
-  const withMember = run(second, 'saveMember', { name: '尚未加入會議', email: 'outsider@example.test' });
+  let withMember = run(second, 'saveMember', { name: '尚未加入會議', email: 'outsider@example.test' });
+  withMember = run(withMember, 'saveSpaceMember', { email: 'outsider@example.test' });
   const outsider = withMember.members.at(-1).id;
   assert.throws(() => save(withMember, outsider, [firstEdit]), /只有這場會議的與會者/);
   const inactive = run(second, 'saveMember', { memberId: 'yucheng', active: false });
@@ -115,13 +167,83 @@ test('table edits are atomic, stale structure is rejected, and old edits cannot 
   assert.equal(ready.meetings[0].reviews[0].document.blocks[2].cells[3][0], '新列');
 });
 
+test('block history preserves the original author, edits and restore provenance without duplicating a retry', () => {
+  const initial = sampleWorkspace();
+  const baseline = meetingBlockHistory(initial, 'xiaoan', meetingId, 'dec-notes');
+  assert.equal(baseline.versions[0].author, null);
+  assert.equal(baseline.versions[0].at, null);
+  const document = structuredClone(initial.meetings[0].document);
+  document.blocks.push({ type: 'text', text: '合成原始觀察' });
+  const created = run(initial, 'saveDocument', { document });
+  const original = created.meetings[0].document.blocks.at(-1);
+  const blockId = original.id;
+  const edit = { ...original, text: '合成討論修正', expectedRevision: original.revision };
+  const updated = run(created, 'saveBlocks', { editEpoch: 0, blocks: [edit] }, 'yucheng');
+  assert.strictEqual(run(updated, 'saveBlocks', { editEpoch: 0, blocks: [edit] }, 'yucheng'), updated);
+  const history = (state) => meetingBlockHistory(state, 'yiting', meetingId, blockId);
+  assert.deepEqual(history(updated).versions.map(({ author, block }) => [author.id, block.text]),
+    [['xiaoan', '合成原始觀察'], ['yucheng', '合成討論修正']]);
+
+  const moved = structuredClone(updated.meetings[0].document);
+  moved.blocks.unshift(moved.blocks.pop());
+  const reordered = run(updated, 'saveDocument', { document: moved });
+  assert.deepEqual(history(reordered).versions, history(updated).versions);
+  const request = { blockId, fromRevision: original.revision, expectedRevision: updated.revision, editEpoch: 0 };
+  assert.throws(() => run(reordered, 'restoreBlock', { ...request, expectedRevision: original.revision }), /同一區塊已有更新/);
+  const restored = run(reordered, 'restoreBlock', request, 'yiting', now + 60000);
+  const entries = history(restored).versions;
+  assert.equal(entries.length, 3);
+  assert.equal(entries[2].restoredFrom, original.revision);
+  assert.deepEqual(entries[2].author, { id: 'yiting', name: '許怡庭' });
+  assert.equal(entries[2].at, new Date(now + 60000).toISOString());
+  assert.equal(restored.meetings[0].document.blocks[0].text, '合成原始觀察');
+  assert.equal(entries[1].block.text, '合成討論修正');
+  assert.strictEqual(run(restored, 'restoreBlock', request, 'yiting'), restored);
+  assert.equal(Object.hasOwn(workspaceView(restored, 'yiting').meetings[0], 'blockHistory'), false);
+});
+
+test('block history enforces participant access and restore preserves deletions and frozen reviews', () => {
+  const initial = run(sampleWorkspace(), 'startMeeting');
+  const blockId = 'dec-table';
+  const table = initial.meetings[0].document.blocks.find(({ id }) => id === blockId);
+  const changed = run(initial, 'saveBlocks', { editEpoch: 1, blocks: [{ ...table, caption: '模擬更新', expectedRevision: 0 }] });
+  const restore = { editEpoch: 1, blockId, fromRevision: 0, expectedRevision: changed.revision };
+  let withOutsider = run(changed, 'saveMember', { name: '未參與會議', email: 'observer@example.test' });
+  withOutsider = run(withOutsider, 'saveSpaceMember', { email: 'observer@example.test' });
+  const outsider = withOutsider.members.at(-1).id;
+  assert.throws(() => meetingBlockHistory(withOutsider, outsider, meetingId, blockId), /只有這場會議的與會者/);
+  assert.throws(() => run(withOutsider, 'restoreBlock', restore, outsider), /只有這場會議的與會者/);
+  assert.throws(() => meetingBlockHistory(changed, undefined, meetingId, blockId), /有效的模擬身分/);
+  assert.throws(() => meetingBlockHistory(changed, 'xiaoan', 'november-supervisors', blockId), /找不到這個會議區塊/);
+  const disabled = run(changed, 'saveMember', { memberId: 'yucheng', active: false });
+  assert.throws(() => meetingBlockHistory(disabled, 'yucheng', meetingId, blockId), /有效的模擬身分/);
+  assert.throws(() => run(disabled, 'restoreBlock', restore, 'yucheng'), /有效的模擬身分/);
+
+  const ready = submit(changed);
+  assert.equal(meetingBlockHistory(ready, 'xiaoan', meetingId, blockId).editable, false);
+  assert.throws(() => run(ready, 'restoreBlock', restore), /已凍結/);
+  const returned = run(ready, 'returnToMinutes');
+  assert.throws(() => run(returned, 'restoreBlock', restore), /會議階段已變更/);
+  const restored = run(returned, 'restoreBlock', { ...restore, editEpoch: 2 });
+  assert.equal(restored.meetings[0].document.blocks[2].caption, table.caption);
+  assert.equal(restored.meetings[0].reviews[0].document.blocks[2].caption, '模擬更新');
+
+  const document = structuredClone(changed.meetings[0].document);
+  document.blocks = document.blocks.filter(({ id }) => id !== blockId);
+  const deleted = run(changed, 'saveDocument', { document });
+  assert.throws(() => meetingBlockHistory(deleted, 'xiaoan', meetingId, blockId), /找不到這個會議區塊/);
+  assert.throws(() => run(deleted, 'restoreBlock', restore), /找不到這個會議區塊/);
+});
+
 test('test settings reject real service identifiers and revoked reviewer blocks finalization', () => {
   const original = sampleWorkspace();
   assert.throws(() => run(original, 'saveSettings', { folder: 'https://drive.google.com/', reviewHours: 24 }), /模擬資料夾/);
   assert.throws(() => run(original, 'saveMember', { email: 'person@gmail.com', name: '測試' }), /模擬電子郵件/);
   let state = run(original, 'saveSettings', { folder: 'demo-folder', reviewHours: 48 });
-  assert.deepEqual(workspaceView(state, 'xiaoan').settings, { folder: 'demo-folder', reviewHours: 48 });
-  assert.equal(workspaceView(state, 'yucheng').settings.folder, undefined);
+  const settings = (actor) => workspaceView(state, actor).spaces.find(({ id }) => id === supervisorSpaceId);
+  assert.equal(settings('xiaoan').folder, 'demo-folder');
+  assert.equal(settings('xiaoan').reviewHours, 48);
+  assert.equal(settings('yucheng').folder, undefined);
   state = submit(run(state, 'startMeeting'));
   state = run(state, 'saveMember', { memberId: 'yucheng', active: false });
   assert.throws(() => workspaceView(state, 'yucheng'), /有效的模擬身分/);

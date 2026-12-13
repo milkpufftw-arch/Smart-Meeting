@@ -10,7 +10,7 @@
 </head>
 <body>
   <a class="skip" href="#content">跳至主要內容</a>
-  <aside class="sidebar" aria-label="主選單">
+  <aside class="sidebar" aria-label="主選單" hidden>
     <a class="brand" href="#home">
       <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
       <span><strong>智慧會議</strong><small>SMART MEETING</small></span>
@@ -19,11 +19,14 @@
     <div class="sidebar-foot"><span class="live-dot"></span>本機模擬環境</div>
   </aside>
   <div class="app-shell">
-    <header class="topbar">
-      <div class="breadcrumb" id="breadcrumb">主管會議空間</div>
+    <header class="topbar" hidden>
+      <div class="space-switch">
+        <label for="space">會議空間</label>
+        <select id="space"></select>
+      </div>
       <div class="account">
-        <label for="actor">模擬身分</label>
-        <select id="actor" aria-label="模擬身分" disabled></select>
+        <span id="account-name"></span>
+        <button type="button" id="signout" class="subtle">登出</button>
       </div>
     </header>
     <main id="content" tabindex="-1">

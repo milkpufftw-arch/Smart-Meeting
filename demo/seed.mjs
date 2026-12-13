@@ -1,3 +1,34 @@
+export const supervisorSpaceId = 'supervisors';
+
+export function addMeetingSpaces(workspace) {
+  const extraSpaces = [
+    { id: 'regional-team', name: '區域部門會議空間', ownerId: 'xiaoan', memberIds: ['xiaoan', 'yiting'],
+      title: '十二月區域部門會議', agenda: '安排社區走訪與志工輪值。', reviewHours: 48 },
+    { id: 'program-team', name: '方案組會議空間', ownerId: 'yucheng', memberIds: ['yucheng'],
+      title: '十二月方案組會議', agenda: '確認假期活動的準備與分工。', reviewHours: 72 },
+  ].filter(({ ownerId }) => workspace.members.some(({ id }) => id === ownerId));
+  const { settings, ...existing } = workspace;
+  const knownIds = new Set(workspace.members.map(({ id }) => id));
+  return {
+    ...existing,
+    schemaVersion: 2,
+    spaces: [{ id: supervisorSpaceId, name: '主管會議空間', ownerId: workspace.members.find(({ admin }) => admin)?.id,
+      memberIds: [...knownIds], ...settings }, ...extraSpaces.map(({ id, name, ownerId, memberIds, reviewHours }) => ({
+      id, name, ownerId, memberIds: memberIds.filter((member) => knownIds.has(member)), reviewHours, folder: '',
+    }))],
+    meetings: [...workspace.meetings.map((meeting) => ({ ...meeting, spaceId: supervisorSpaceId })),
+      ...extraSpaces.map(({ id, ownerId, memberIds, title, agenda }) => ({
+        id: `${id}-december`, spaceId: id, hostId: ownerId, recorderId: ownerId, participantIds: memberIds.filter((member) => knownIds.has(member)),
+        phase: 'preparation', preparation: null, reviews: [], final: null,
+        document: { title, date: '2026-12-18', carriedTaskIds: [], proposals: [], blocks: [
+          { id: `${id}-agenda`, type: 'heading', text: '一、工作進度與安排' },
+          { id: `${id}-notes`, type: 'text', text: agenda },
+        ] },
+      }))],
+    tasks: workspace.tasks.map((task) => ({ ...task, spaceId: supervisorSpaceId })),
+  };
+}
+
 export function sampleWorkspace() {
   const members = [
     { id: 'xiaoan', name: '陳小安', email: 'xiaoan@example.test', admin: true, active: true },
@@ -22,7 +53,7 @@ export function sampleWorkspace() {
       memberId, decision: 'confirmed', note: '', at: '2026-11-20T04:00:00.000Z',
     })),
   };
-  return {
+  return addMeetingSpaces({
     schemaVersion: 1,
     revision: 1,
     settings: { folder: '', reviewHours: 24 },
@@ -59,5 +90,5 @@ export function sampleWorkspace() {
       meetingId: 'november-supervisors', reviewNumber: 1, proposalId: 'nov-proposal',
       status: 'progress', updates: [{ actorId: 'yiting', at: '2026-12-09T02:00:00.000Z', note: '已收到兩組回覆，等候其餘小組。', status: 'progress' }],
     }],
-  };
+  });
 }

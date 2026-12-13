@@ -1,16 +1,20 @@
 import { createServer } from 'node:http';
+import { randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { applyWorkspaceAction, finalizedRecord, maxDocumentBytes, WorkspaceError, workspaceView } from './domain.mjs';
+import { applyWorkspaceAction, finalizedRecord, finalNotification, maxDocumentBytes, meetingBlockHistory, reviewNotification, WorkspaceError, workspaceView } from './domain.mjs';
 import { meetingDocx } from './docx.mjs';
-import { sampleWorkspace } from './seed.mjs';
+import { addMeetingSpaces, sampleWorkspace } from './seed.mjs';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 const dataDir = process.env.DEMO_DATA_DIR ? resolve(process.env.DEMO_DATA_DIR) : join(root, '.data');
 const storageFile = join(dataDir, 'workspace.json');
 const host = process.env.HOST ?? '127.0.0.1';
 const port = Number(process.env.PORT ?? '3000');
+const sessions = new Map();
+const sessionSeconds = 8 * 60 * 60;
+const sessionName = 'smart_meeting_demo';
 const files = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/app.mjs', ['app.mjs', 'text/javascript; charset=utf-8']],
@@ -26,16 +30,26 @@ function save(workspace) {
 }
 
 function load() {
+  let source;
   try {
-    const workspace = JSON.parse(readFileSync(storageFile, 'utf8'));
-    if (workspace.schemaVersion !== 1) throw new Error('Unsupported demo data version');
-    return workspace;
+    source = readFileSync(storageFile, 'utf8');
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
     const workspace = sampleWorkspace();
     save(workspace);
     return workspace;
   }
+  const workspace = JSON.parse(source);
+  if (workspace.schemaVersion === 2) return workspace;
+  if (workspace.schemaVersion !== 1) throw new Error('Unsupported demo data version');
+  try {
+    writeFileSync(join(dataDir, 'workspace.v1.json'), source, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+  }
+  const upgraded = addMeetingSpaces(workspace);
+  save(upgraded);
+  return upgraded;
 }
 
 function respond(response, status, type, body, headers = {}) {
@@ -49,12 +63,48 @@ function respond(response, status, type, body, headers = {}) {
   response.end(body);
 }
 
-function json(response, status, body) {
-  respond(response, status, 'application/json; charset=utf-8', JSON.stringify(body));
+function json(response, status, body, headers) {
+  respond(response, status, 'application/json; charset=utf-8', JSON.stringify(body), headers);
 }
 
-function exportRecord(response, actor, meetingId, format) {
-  const record = finalizedRecord(load(), actor, meetingId);
+function sessionToken(request) {
+  return (request.headers.cookie ?? '').match(/(?:^|;\s*)smart_meeting_demo=([a-f0-9]{64})(?:;|$)/)?.[1];
+}
+
+function sessionCookie(request, token, seconds) {
+  const secure = request.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
+  return `${sessionName}=${token}; Path=/; Max-Age=${seconds}; HttpOnly; SameSite=Strict${secure}`;
+}
+
+function signIn(request, response, workspace, input) {
+  const email = typeof input?.email === 'string' ? input.email.trim().toLowerCase() : '';
+  const person = workspace.members.find((member) => member.active && member.email === email);
+  if (!person || input.code !== `demo-${email.split('@')[0]}`) throw new WorkspaceError('模擬帳號或登入碼不正確。', 401);
+  const now = Date.now();
+  for (const [token, session] of sessions) {
+    if (session.until <= now) sessions.delete(token);
+  }
+  sessions.delete(sessionToken(request));
+  const token = randomBytes(32).toString('hex');
+  sessions.set(token, { actor: person.id, until: now + sessionSeconds * 1000 });
+  json(response, 200, workspaceView(workspace, person.id), { 'Set-Cookie': sessionCookie(request, token, sessionSeconds) });
+}
+
+function sessionActor(request, workspace) {
+  const token = sessionToken(request);
+  const session = sessions.get(token);
+  if (!session || session.until <= Date.now() || !workspace.members.some(({ id, active }) => id === session.actor && active)) {
+    sessions.delete(token);
+    throw new WorkspaceError('請重新登入模擬帳號。', 401);
+  }
+  if (request.headers['x-expected-actor'] && request.headers['x-expected-actor'] !== session.actor) {
+    throw new WorkspaceError('這個瀏覽器的登入帳號已切換，請重新整理。', 401);
+  }
+  return session.actor;
+}
+
+function exportRecord(response, workspace, actor, meetingId, format) {
+  const record = finalizedRecord(workspace, actor, meetingId);
   if (!format) return json(response, 200, record);
 
   const safeTitle = Array.from(record.title.replace(/[\x00-\x1f\x7f\\/:*?"<>|]/g, '-').toWellFormed()).slice(0, 64).join('');
@@ -86,23 +136,52 @@ async function parseRequest(request) {
 const server = createServer(async (request, response) => {
   try {
     const path = new URL(request.url, 'http://localhost').pathname;
-    const actor = request.headers['x-demo-actor'] || 'xiaoan';
     const exportRoute = /^\/api\/meetings\/([a-z0-9-]{1,80})\/final(\.docx)?$/i.exec(path);
+    const historyRoute = /^\/api\/meetings\/([a-z0-9-]{1,80})\/blocks\/([a-z0-9-]{1,80})\/history$/i.exec(path);
+    const notificationRoute = /^\/api\/meetings\/([a-z0-9-]{1,80})\/(reviews|final)\/([1-9]\d{0,8})\/notification$/i.exec(path);
     if (request.method === 'GET' && files.has(path)) {
       const [file, mime] = files.get(path);
       respond(response, 200, mime, readFileSync(join(root, 'web', file)));
     } else if (request.method === 'GET' && path === '/favicon.ico') {
       respond(response, 204, 'image/x-icon', '');
+    } else if (request.method === 'POST' && path === '/api/login') {
+      const input = await parseRequest(request);
+      signIn(request, response, load(), input);
+    } else if (request.method === 'POST' && path === '/api/logout') {
+      await parseRequest(request);
+      const token = sessionToken(request);
+      const session = sessions.get(token);
+      if (session && request.headers['x-expected-actor'] && request.headers['x-expected-actor'] !== session.actor) {
+        throw new WorkspaceError('這個瀏覽器的登入帳號已切換，請重新整理。', 401);
+      }
+      sessions.delete(token);
+      json(response, 200, {}, { 'Set-Cookie': sessionCookie(request, '', 0) });
     } else if (request.method === 'GET' && path === '/api/workspace') {
-      json(response, 200, workspaceView(load(), actor));
+      const workspace = load();
+      json(response, 200, workspaceView(workspace, sessionActor(request, workspace)));
     } else if (request.method === 'GET' && exportRoute) {
-      exportRecord(response, actor, exportRoute[1], exportRoute[2]);
+      const workspace = load();
+      exportRecord(response, workspace, sessionActor(request, workspace), exportRoute[1], exportRoute[2]);
+    } else if (request.method === 'GET' && historyRoute) {
+      const workspace = load();
+      json(response, 200, meetingBlockHistory(workspace, sessionActor(request, workspace), historyRoute[1], historyRoute[2]));
+    } else if (request.method === 'GET' && notificationRoute) {
+      const workspace = load();
+      const [, meetingId, kind, version] = notificationRoute;
+      const readNotification = kind.toLowerCase() === 'final' ? finalNotification : reviewNotification;
+      json(response, 200, readNotification(workspace, sessionActor(request, workspace), meetingId, Number(version)));
     } else if (request.method === 'POST' && path === '/api/action') {
       const input = await parseRequest(request);
       // This synchronous read, revision check, and replacement run together in one server process.
       const current = load();
+      const actor = sessionActor(request, current);
       const next = applyWorkspaceAction(current, actor, input);
       if (next !== current) save(next);
+      if (input.action === 'saveMember' && input.active === false) {
+        for (const [token, session] of sessions) {
+          if (session.actor === input.memberId) sessions.delete(token);
+        }
+      }
       json(response, 200, workspaceView(next, actor));
     } else {
       json(response, 404, { message: '找不到這個頁面。' });

@@ -1,9 +1,12 @@
 const content = document.querySelector('#content');
 const navigation = document.querySelector('#navigation');
-const actorPicker = document.querySelector('#actor');
+const sidebar = document.querySelector('.sidebar');
+const topbar = document.querySelector('.topbar');
+const spacePicker = document.querySelector('#space');
+const accountName = document.querySelector('#account-name');
+const signout = document.querySelector('#signout');
 const dialog = document.querySelector('#dialog');
 const notice = document.querySelector('#notice');
-const breadcrumb = document.querySelector('#breadcrumb');
 
 const sections = [
   ['home', '⌂', '我的首頁'], ['meetings', '▤', '會議空間'], ['tracking', '✓', '追蹤事項'],
@@ -27,7 +30,8 @@ let dirty = false;
 let busy = false;
 let stage;
 let selectedMeeting;
-let actorId = sessionStorage.getItem('smart-meeting-demo-actor') || 'xiaoan';
+let actorId;
+let activeSpaceId;
 let noticeTimer;
 let deadlineTimer;
 let lastRoute = readRoute();
@@ -36,18 +40,23 @@ function readRoute() { return location.hash.slice(1) || 'home'; }
 
 const h = (value = '') => String(value).replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 const currentActor = () => workspace.members.find((member) => member.id === workspace.actorId);
+const currentSpace = () => workspace.spaces.find(({ id }) => id === activeSpaceId);
+const spaceMeetings = () => workspace.meetings.filter(({ spaceId }) => spaceId === activeSpaceId);
+const spaceTasks = () => workspace.tasks.filter(({ spaceId }) => spaceId === activeSpaceId);
 const memberName = (id) => workspace.members.find((member) => member.id === id)?.name ?? '未知成員';
 const statusPill = (phase) => `<span class="pill pill-${phase}">${h(phases[phase])}</span>`;
 const button = (label, action, options = '') => `<button type="button" ${options} data-action="${action}">${label}</button>`;
 const dateLabel = (value) => value.replaceAll('-', ' / ');
 const formattedDateTime = (value) => dateTime.format(new Date(value));
 const meetingUrl = (id) => `#meeting/${encodeURIComponent(id)}`;
+const reviewUrl = (id, number) => `#review/${encodeURIComponent(id)}/${number}`;
+const finalUrl = (id, number) => `#final/${encodeURIComponent(id)}/${number}`;
 const printUrl = (id) => `#print/${encodeURIComponent(id)}`;
 const finalApi = (id) => `/api/meetings/${encodeURIComponent(id)}/final`;
 
 function say(message, kind = 'success') {
   clearTimeout(noticeTimer);
-  const modalNotice = dialog.querySelector('.modal-error');
+  const modalNotice = dialog.open ? dialog.querySelector('.modal-error') : null;
   if (modalNotice && kind === 'error') {
     modalNotice.textContent = message;
     return;
@@ -60,7 +69,7 @@ function say(message, kind = 'success') {
 function request(path, body) {
   return fetch(path, {
     method: body ? 'POST' : 'GET',
-    headers: { 'X-Demo-Actor': actorId, ...(body && { 'Content-Type': 'application/json' }) },
+    headers: { ...(actorId && { 'X-Expected-Actor': actorId }), ...(body && { 'Content-Type': 'application/json' }) },
     body: body && JSON.stringify(body),
   });
 }
@@ -68,30 +77,73 @@ function request(path, body) {
 async function api(path, body) {
   const response = await request(path, body);
   const result = await response.json();
-  if (!response.ok) throw Object.assign(new Error(result.message), { status: response.status });
+  if (!response.ok) {
+    if (response.status === 401 && actorId) showSignIn(result.message);
+    throw Object.assign(new Error(result.message), { status: response.status });
+  }
   return result;
 }
 
-async function refresh() {
-  workspace = await api('/api/workspace');
+function enter(next) {
+  workspace = next;
+  actorId = next.actorId;
+  activeSpaceId = sessionStorage.getItem(`smart-meeting-space-${actorId}`);
+  lastRoute = readRoute();
+  sidebar.hidden = false;
+  topbar.hidden = false;
+  document.body.classList.remove('sign-in');
   render();
+}
+
+function showSignIn(message = '') {
+  clearTimeout(deadlineTimer);
+  clearTimeout(noticeTimer);
+  notice.className = '';
+  notice.textContent = '';
+  if (dialog.open) dialog.close();
+  dialog.replaceChildren();
+  clearDraft();
+  workspace = actorId = activeSpaceId = undefined;
+  navigation.replaceChildren();
+  spacePicker.replaceChildren();
+  accountName.textContent = '';
+  sidebar.hidden = topbar.hidden = true;
+  document.body.classList.remove('print-mode');
+  document.body.classList.add('sign-in');
+  document.title = '模擬登入｜智慧會議';
+  content.innerHTML = `<section class="sign-in-panel panel">
+    <div class="sign-in-title"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><h1>智慧會議</h1></div>
+    <p>使用測試帳號登入，查看你有權限的會議空間。</p>
+    <form id="signin-form">
+      <label>模擬帳號<input name="email" type="email" maxlength="160" placeholder="xiaoan@example.test" required></label>
+      <label>模擬登入碼<input name="code" type="password" maxlength="180" placeholder="demo-xiaoan" required></label>
+      <p class="signin-error" role="alert">${h(message)}</p>
+      <button type="submit" class="primary">登入</button>
+    </form>
+    <details class="sign-in-examples"><summary>查看測試帳號</summary>
+      <dl><div><dt>陳小安</dt><dd>xiaoan@example.test</dd></div><div><dt>林宇承</dt><dd>yucheng@example.test</dd></div><div><dt>許怡庭</dt><dd>yiting@example.test</dd></div></dl>
+      <p>登入碼是 <code>demo-</code> 加上帳號中 <code>@</code> 前的名稱。</p>
+    </details></section>`;
+}
+
+function lockWorkspace(locked) {
+  busy = locked;
+  content.inert = locked;
+  signout.disabled = locked;
+  spacePicker.disabled = locked || !workspace?.spaces.length;
 }
 
 async function act(action, input = {}, onError = (error) => say(error.message, 'error')) {
   if (busy) return false;
-  busy = true;
-  content.inert = true;
-  actorPicker.disabled = true;
+  lockWorkspace(true);
   try {
     workspace = await api('/api/action', { action, ...input, revision: workspace.revision });
     return true;
   } catch (error) {
-    onError(error);
+    if (workspace) onError(error);
     return false;
   } finally {
-    busy = false;
-    content.inert = false;
-    actorPicker.disabled = false;
+    lockWorkspace(false);
   }
 }
 
@@ -106,7 +158,8 @@ function choiceDate(value) {
 }
 
 function actorOptions(memberIds, checked = []) {
-  return workspace.members.filter((member) => memberIds.includes(member.id) && member.active)
+  const allowed = new Set(currentSpace()?.memberIds);
+  return workspace.members.filter((member) => allowed.has(member.id) && memberIds.includes(member.id) && member.active)
     .map(({ id, name }) => `<label class="choice"><input type="checkbox" name="member" value="${h(id)}" ${checked.includes(id) ? 'checked' : ''}>${h(name)}</label>`).join('');
 }
 
@@ -127,20 +180,23 @@ function meetingList(items) {
 }
 
 function renderHome() {
-  const open = workspace.meetings.filter(({ phase }) => phase !== 'final');
-  const taskCount = workspace.tasks.filter(({ status }) => status !== 'closed').length;
+  const meetings = spaceMeetings();
+  const open = meetings.filter(({ phase }) => phase !== 'final');
+  const taskCount = spaceTasks().filter(({ status }) => status !== 'closed').length;
   return `${pageHead('我的首頁', '在同一份會議文件完成會前準備、共同紀錄與確認。', button('＋ 建立會議', 'new-meeting', 'class="primary"'))}
     <div class="stat-grid">
       <a href="#meetings" class="stat"><small>進行中的會議</small><strong>${open.length}</strong></a>
       <a href="#tracking" class="stat"><small>未結案追蹤</small><strong>${taskCount}</strong></a>
-      <a href="#history" class="stat"><small>已定稿紀錄</small><strong>${workspace.meetings.length - open.length}</strong></a>
+      <a href="#history" class="stat"><small>已定稿紀錄</small><strong>${meetings.length - open.length}</strong></a>
     </div>
-    <section class="panel"><div class="panel-head"><h2>最近會議</h2><a href="#meetings">查看全部</a></div>${meetingList(workspace.meetings.slice(0, 6))}</section>`;
+    <section class="panel"><div class="panel-head"><h2>最近會議</h2><a href="#meetings">查看全部</a></div>${meetingList(meetings.slice(0, 6))}</section>`;
 }
 
 function renderMeetings() {
-  return `${pageHead('會議空間', '主管會議空間的會議與工作文件。', button('＋ 建立會議', 'new-meeting', 'class="primary"'))}
-    <section class="panel"><div class="panel-head"><h2>所有會議</h2><span class="muted">${workspace.meetings.length} 場</span></div>${meetingList(workspace.meetings)}</section>`;
+  const meetings = spaceMeetings();
+  const actions = `<div class="actions">${button('＋ 建立空間', 'new-space', 'class="secondary"')}${button('＋ 建立會議', 'new-meeting', 'class="primary"')}</div>`;
+  return `${pageHead(currentSpace().name, '查看這個空間的會議與工作文件。', actions)}
+    <section class="panel"><div class="panel-head"><h2>所有會議</h2><span class="muted">${meetings.length} 場</span></div>${meetingList(meetings)}</section>`;
 }
 
 function editorToolbar() {
@@ -154,7 +210,9 @@ function editorToolbar() {
 
 function blockTools(index) {
   const last = documentDraft.blocks.length - 1;
+  const { id } = documentDraft.blocks[index];
   return `<div class="block-tools">
+    ${id ? button('歷程', 'block-history', `class="icon-button block-history" aria-label="區塊 ${index + 1} 修改歷程" data-block-id="${h(id)}"`) : ''}
     ${index > 0 ? button('↑', 'move-up', 'class="icon-button" aria-label="往上移"') : ''}
     ${index < last ? button('↓', 'move-down', 'class="icon-button" aria-label="往下移"') : ''}
     ${button('×', 'remove-block', 'class="icon-button danger" aria-label="刪除這個內容區塊"')}
@@ -212,14 +270,23 @@ function getReviewRows(review, final = null) {
   });
 }
 
+function isCurrentReview(meeting, review) {
+  return review && meeting.phase === 'review' && !review.returnedAt && meeting.reviews.at(-1)?.number === review.number;
+}
+
+function renderAtDeadline(review) {
+  const wait = Date.parse(review.deadline) - Date.now();
+  if (wait > 0) deadlineTimer = setTimeout(render, Math.min(wait + 10, 2147483647));
+}
+
 function reviewPanel(meeting, review, final) {
   if (!review) return '<div class="empty">會議紀錄送審後，確認名單與回覆會顯示在這裡。</div>';
   const rows = getReviewRows(review, final);
-  const canRespond = !final && meeting.phase === 'review' && review.roster.some(({ id }) => id === actorId) && Date.now() < Date.parse(review.deadline);
+  const canRespond = !final && isCurrentReview(meeting, review) && review.roster.some(({ id }) => id === actorId) && Date.now() < Date.parse(review.deadline);
   return `<section class="review-panel"><div class="section-head"><h2>${final ? '定稿確認紀錄' : '本版確認名單'}</h2><span class="pill pill-review">第 ${review.number} 版${review.returnedAt ? ' · 已退回' : ''}</span></div>
     <p class="muted">確認截止 ${h(formattedDateTime(review.deadline))}（台北時間）</p>
     <ul class="review-list">${rows.map(({ name, status, response }) => `<li><span>${h(name)}</span><span class="review-state ${status}">${reviewStates[status]}</span>${response?.note ? `<p>${h(response.note)}</p>` : ''}</li>`).join('')}</ul>
-    ${canRespond ? `<div class="actions">${button('確認本版', 'confirm-review', 'class="primary"')}${button('提出修正', 'request-correction', 'class="secondary"')}</div>` : ''}
+    ${canRespond ? `<div class="actions">${button('確認本版', 'confirm-review', `class="primary" data-review="${review.number}"`)}${button('提出修正', 'request-correction', `class="secondary" data-review="${review.number}"`)}</div>` : ''}
     </section>`;
 }
 
@@ -230,7 +297,8 @@ function meetsRole(meeting) {
 
 function meetingAside(meeting, doc) {
   const headings = doc.blocks.flatMap((block, index) => block.type === 'heading' && block.text.trim() ? [[block.text, index]] : []);
-  const related = doc.carriedTaskIds.map((id) => workspace.tasks.find((item) => item.id === id)).filter(Boolean);
+  const tasks = spaceTasks();
+  const related = doc.carriedTaskIds.map((id) => tasks.find((item) => item.id === id)).filter(Boolean);
   return `<aside class="meeting-aside">
     <section class="aside-card"><h2>會議資料</h2><dl>
       <div><dt>日期</dt><dd>${h(dateLabel(doc.date))}</dd></div>
@@ -244,6 +312,36 @@ function meetingAside(meeting, doc) {
   </aside>`;
 }
 
+function finalDocumentActions(meeting) {
+  const { participant, officer } = meetsRole(meeting);
+  return `${participant && officer ? button('定稿通知', 'final-notification', 'class="secondary"') : ''}
+    <a class="secondary" href="${printUrl(meeting.id)}">列印／存成 PDF</a>
+    ${button('下載 Word', 'download-word', `class="primary" data-meeting="${h(meeting.id)}"`)}`;
+}
+
+function renderVersionLink(meeting, version, finalOnly) {
+  const review = /^[1-9]\d{0,8}$/.test(version) ? meeting.reviews.find(({ number }) => number === Number(version)) : undefined;
+  const back = `<a href="${meetingUrl(meeting.id)}" class="back-link">‹ 回會議紀錄</a>`;
+  const final = review && meeting.phase === 'final' && meeting.final?.reviewNumber === review.number ? meeting.final : null;
+  if (finalOnly && !final) return `${back}<p class="empty">找不到這個定稿版本。</p>`;
+  if (!review) return `${back}<p class="empty">找不到這個送審版本。</p>`;
+  loadMeetingDraft(meeting);
+  let message = '本版已停止收件。';
+  if (final) message = '本版已正式定稿。';
+  else if (isCurrentReview(meeting, review)) {
+    renderAtDeadline(review);
+    if (Date.now() >= Date.parse(review.deadline)) message = '本版回覆期限已到，待主持人或紀錄者定稿。';
+    else if (review.roster.some(({ id }) => id === actorId)) message = '請在截止前確認本版或提出修正。';
+    else message = '你可以閱讀本版。本版回覆由確認名單內的成員提交。';
+  }
+  const { document } = review;
+  const actions = finalOnly ? `<div class="actions">${finalDocumentActions(meeting)}</div>` : '';
+  const recordHeading = finalOnly ? `<div class="doc-heading"><h2>正式會議紀錄</h2><p class="muted">定稿時間 ${h(formattedDateTime(final.at))}（台北時間）</p></div>` : '';
+  return `${back}${pageHead(document.title, `第 ${review.number} 版 · ${message}`, actions)}
+    <article class="document-panel">${recordHeading}<div class="document-body">${blocksHtml(document.blocks)}${proposalsHtml(document, false)}</div>
+    ${reviewPanel(meeting, review, final)}</article>`;
+}
+
 function renderMeeting(meeting) {
   if (selectedMeeting !== meeting.id) {
     clearDraft();
@@ -252,10 +350,7 @@ function renderMeeting(meeting) {
   const { participant, recorder, officer } = meetsRole(meeting);
   const currentReview = meeting.final ? meeting.reviews.find(({ number }) => number === meeting.final.reviewNumber) : meeting.reviews.at(-1);
   const review = stage === 'review' ? currentReview : null;
-  if (review && meeting.phase === 'review') {
-    const wait = Date.parse(review.deadline) - Date.now();
-    if (wait > 0) deadlineTimer = setTimeout(render, Math.min(wait + 10, 2147483647));
-  }
+  if (isCurrentReview(meeting, review)) renderAtDeadline(review);
   const doc = review?.document ?? (stage === 'preparation' && meeting.preparation ? meeting.preparation : documentDraft);
   const editable = participant && stage === meeting.phase && ['preparation', 'minutes'].includes(stage);
   const actions = [
@@ -263,9 +358,11 @@ function renderMeeting(meeting) {
     editable ? button('儲存', 'save-meeting', 'class="secondary"') : '',
     stage === 'preparation' && meeting.phase === 'preparation' && officer ? button('開始會議', 'start-meeting', 'class="primary"') : '',
     stage === 'minutes' && meeting.phase === 'minutes' && recorder ? button('送審確認', 'submit-review', 'class="primary"') : '',
+    recorder && isCurrentReview(meeting, review) && Date.now() < Date.parse(review.deadline)
+      ? button('送審通知', 'review-notification', 'class="secondary"') : '',
     stage === 'review' && meeting.phase === 'review' && officer ? button('退回編輯', 'return-minutes', 'class="secondary"') : '',
     stage === 'review' && meeting.phase === 'review' && officer && review ? button('正式定稿', 'finalize', 'class="primary"') : '',
-    stage === 'review' && meeting.phase === 'final' ? `<a class="secondary" href="${printUrl(meeting.id)}">列印／存成 PDF</a>${button('下載 Word', 'download-word', `class="primary" data-meeting="${h(meeting.id)}"`)}` : '',
+    stage === 'review' && meeting.phase === 'final' && meeting.final && review ? finalDocumentActions(meeting) : '',
   ].join('');
   const steps = [['preparation', '會前準備'], ['minutes', '會議紀錄'], ['review', '確認定稿']];
   const stageIndex = steps.findIndex(([id]) => id === stage);
@@ -284,29 +381,35 @@ function renderMeeting(meeting) {
 }
 
 function renderTracking(id) {
-  const selected = workspace.tasks.find((task) => task.id === id);
-  const cards = workspace.tasks.map((task) => `<a href="#tracking/${h(task.id)}" class="task-card${id === task.id ? ' selected' : ''}">
+  const tasks = spaceTasks();
+  const selected = tasks.find((task) => task.id === id);
+  const cards = tasks.map((task) => `<a href="#tracking/${h(task.id)}" class="task-card${id === task.id ? ' selected' : ''}">
     <span class="task-card-top"><small>${h(task.id)}</small><span class="pill pill-${task.status}">${taskStates[task.status]}</span></span>
     <strong>${h(task.title)}</strong><small>${h(task.ownerIds.map(memberName).join('、') || '負責人待定')} · ${h(task.due || '無期限')}</small></a>`).join('');
   const details = selected ? `<section class="panel task-details"><div class="panel-head"><h2>${h(selected.title)}</h2><span class="pill pill-${selected.status}">${taskStates[selected.status]}</span></div>
     <div class="task-inner"><p class="muted">${h(selected.id)} · ${h(selected.ownerIds.map(memberName).join('、') || '負責人待定')} · ${h(selected.due || '無期限')}</p>
       <a href="${meetingUrl(selected.meetingId)}">查看來源會議 · 第 ${selected.reviewNumber} 版</a>
       <h3>更新紀錄</h3><ul class="activity">${selected.updates.slice().reverse().map((update) => `<li><strong>${h(memberName(update.actorId))}</strong> <small>${h(formattedDateTime(update.at))} · ${taskStates[update.status]}</small><p>${h(update.note)}</p></li>`).join('') || '<li class="muted">尚無進度更新。</li>'}</ul>
-      ${button('新增進度', 'update-task', `class="primary" data-task="${h(selected.id)}"`)}</div></section>` : '<div class="empty task-empty">選擇一個事項，查看來源會議與更新紀錄。</div>';
+      ${button('新增進度', 'update-task', `class="primary" data-task="${h(selected.id)}"`)}</div></section>`
+    : `<div class="empty task-empty">${id ? '找不到這個追蹤事項。' : '選擇一個事項，查看來源會議與更新紀錄。'}</div>`;
   return `${pageHead('追蹤事項', '定稿後的事項會出現在這裡，可沿用原編號帶到下次會議。')}
     <div class="tracking-layout"><div class="task-list">${cards || '<div class="empty">尚無追蹤事項。</div>'}</div>${details}</div>`;
 }
 
 function renderHistory() {
   return `${pageHead('歷史紀錄', '查看已凍結的正式會議紀錄與確認版次。')}
-    <section class="panel"><div class="panel-head"><h2>已定稿</h2></div>${meetingList(workspace.meetings.filter(({ final }) => final))}</section>`;
+    <section class="panel"><div class="panel-head"><h2>已定稿</h2></div>${meetingList(spaceMeetings().filter(({ final }) => final))}</section>`;
 }
 
 async function downloadWord(trigger) {
   trigger.disabled = true;
   try {
     const response = await request(`${finalApi(trigger.dataset.meeting)}.docx`);
-    if (!response.ok) throw new Error((await response.json()).message);
+    if (!response.ok) {
+      const { message } = await response.json();
+      if (response.status === 401) return showSignIn(message);
+      throw new Error(message);
+    }
     const filename = /filename\*=UTF-8''([^;]+)/i.exec(response.headers.get('Content-Disposition') || '')?.[1];
     const url = URL.createObjectURL(await response.blob());
     const link = document.createElement('a');
@@ -356,18 +459,26 @@ async function renderPrint(id) {
 }
 
 function renderSettings() {
-  if (!currentActor().admin) return `${pageHead('系統設定', '請切換到模擬管理者查看設定。')}<div class="empty">目前的模擬身分沒有管理權限。</div>`;
-  return `${pageHead('系統設定', '設定只會保存在本機模擬環境。')}
+  const space = currentSpace();
+  const spaceSettings = space?.ownerId === actorId ? `
     <section class="panel settings-panel"><div class="panel-head"><h2>資料儲存與確認</h2></div><div class="settings-body">
-      <form id="settings-form"><label>Drive 資料夾 (模擬代號)<input name="folder" placeholder="demo-meetings" value="${h(workspace.settings.folder)}"></label>
+      <form id="settings-form"><label>Drive 資料夾 (模擬代號)<input name="folder" placeholder="demo-meetings" value="${h(space.folder)}"></label>
       <p class="muted">目前使用本機儲存。正式 Drive 資料夾會在 Google 串接驗證後設定。</p>
-      <label>預設確認期限（小時）<input name="reviewHours" type="number" min="1" max="720" required value="${workspace.settings.reviewHours}"></label>
+      <label>預設確認期限（小時）<input name="reviewHours" type="number" min="1" max="720" required value="${space.reviewHours}"></label>
       <button class="primary" type="submit">儲存設定</button></form>
     </div></section>
-    <section class="panel settings-panel"><div class="panel-head"><h2>模擬成員</h2>${button('＋ 新增成員', 'new-member', 'class="secondary"')}</div>
+    <section class="panel settings-panel"><div class="panel-head"><h2>空間成員</h2>${button('＋ 加入成員', 'add-space-member', 'class="secondary"')}</div>
+      <div class="settings-body">${workspace.members.filter(({ id }) => space.memberIds.includes(id)).map((member) => `<div class="member-row">
+        <strong>${h(member.name)}</strong><span class="muted">${member.id === space.ownerId ? '空間管理者' : member.active ? '成員' : '帳號已停用'}</span>
+        ${member.id === space.ownerId ? '' : button('移出', 'remove-space-member', `class="subtle" aria-label="將${h(member.name)}移出空間" data-member="${h(member.id)}"`)}</div>`).join('')}</div>
+    </section>` : '';
+  const accountSettings = currentActor().admin ? `
+    <section class="panel settings-panel"><div class="panel-head"><h2>模擬帳號管理</h2>${button('＋ 新增成員', 'new-member', 'class="secondary"')}</div>
       <div class="settings-body">${workspace.members.map((member) => `<div class="member-row"><div><strong>${h(member.name)}</strong><small>${h(member.email)}</small></div><span class="muted">${member.admin ? '管理者' : '成員'}</span>
       ${member.id !== actorId ? button(member.active ? '停用' : '啟用', 'toggle-member', `class="subtle" data-member="${h(member.id)}"`) : '<span class="muted">目前身分</span>'}</div>`).join('')}</div>
-    </section>`;
+    </section>` : '';
+  return `${pageHead('系統設定', space ? `${space.name} · 本機模擬` : '本機模擬')}${spaceSettings}${accountSettings
+    || (!spaceSettings ? '<p class="empty">空間設定由該空間的管理者維護。</p>' : '')}`;
 }
 
 function fitTextareas() {
@@ -379,20 +490,33 @@ function fitTextareas() {
 
 function render() {
   clearTimeout(deadlineTimer);
-  const [page, id] = readRoute().split('/');
-  const active = page === 'meeting' ? 'meetings' : page === 'print' ? 'history' : page;
+  if (!workspace) return;
+  const [page, id, version] = readRoute().split('/');
+  const active = ['meeting', 'review'].includes(page) ? 'meetings' : ['print', 'final'].includes(page) ? 'history' : page;
+  const linkedSpace = ['meeting', 'review', 'final', 'print'].includes(page) ? workspace.meetings.find((meeting) => meeting.id === id)?.spaceId
+    : page === 'tracking' && id ? workspace.tasks.find((task) => task.id === id)?.spaceId : undefined;
+  selectSpace(linkedSpace || activeSpaceId);
   document.body.classList.toggle('print-mode', page === 'print');
   document.title = '智慧會議｜Smart Meeting';
   navigation.innerHTML = navigationHtml(active);
-  breadcrumb.textContent = active === 'meetings' ? '會議空間 / 主管會議' : `主管會議空間 / ${sections.find(([name]) => name === active)?.[2] ?? '我的首頁'}`;
-  actorPicker.innerHTML = workspace.members.filter(({ active }) => active).map(({ id, name, admin }) => `<option value="${h(id)}">${h(name)}${admin ? ' · 管理者' : ''}</option>`).join('');
-  actorPicker.value = workspace.actorId;
-  actorPicker.disabled = busy;
+  spacePicker.innerHTML = workspace.spaces.map(({ id, name }) => `<option value="${h(id)}">${h(name)}</option>`).join('')
+    || '<option>尚無可用空間</option>';
+  if (activeSpaceId) spacePicker.value = activeSpaceId;
+  spacePicker.disabled = busy || !activeSpaceId;
+  accountName.textContent = currentActor().name;
   if (page !== 'meeting') clearDraft();
+  if (!activeSpaceId && !id && page !== 'settings') {
+    content.innerHTML = `${pageHead('會議空間', '目前沒有可使用的空間。你可以建立自己的空間，或請空間管理者加入你的帳號。', button('＋ 建立空間', 'new-space', 'class="primary"'))}`;
+    return;
+  }
   switch (page) {
-    case 'meeting': {
+    case 'meeting':
+    case 'review':
+    case 'final': {
       const meeting = workspace.meetings.find((item) => item.id === id);
-      content.innerHTML = meeting ? renderMeeting(meeting) : '<p class="empty">找不到這場會議。<a href="#meetings">回會議空間</a></p>';
+      if (!meeting) clearDraft();
+      if (!meeting) content.innerHTML = '<p class="empty">找不到這場會議。<a href="#meetings">回會議空間</a></p>';
+      else content.innerHTML = page === 'meeting' ? renderMeeting(meeting) : renderVersionLink(meeting, version, page === 'final');
       break;
     }
     case 'meetings': content.innerHTML = renderMeetings(); break;
@@ -405,11 +529,18 @@ function render() {
   fitTextareas();
 }
 
+function selectSpace(id) {
+  activeSpaceId = workspace.spaces.find((space) => space.id === id)?.id ?? workspace.spaces[0]?.id;
+  if (activeSpaceId) sessionStorage.setItem(`smart-meeting-space-${actorId}`, activeSpaceId);
+  else sessionStorage.removeItem(`smart-meeting-space-${actorId}`);
+}
+
 function clearDraft() {
   dirty = false;
   conflicted = false;
   retainedDraft = undefined;
   selectedMeeting = undefined;
+  documentDraft = draftBase = undefined;
 }
 
 function loadMeetingDraft(meeting) {
@@ -488,7 +619,12 @@ async function refreshMeeting(trigger, meetingId) {
     const latest = await api('/api/workspace');
     if (busy || dialog.open || initialWorkspace !== workspace || requested !== readRoute() || requestingActor !== actorId) return;
     const meeting = latest.meetings.find(({ id }) => id === meetingId);
-    if (!meeting) throw new Error('找不到這場會議。');
+    if (!meeting) {
+      workspace = latest;
+      clearDraft();
+      render();
+      return;
+    }
     const useLatest = () => {
       workspace = latest;
       loadMeetingDraft(meeting);
@@ -510,6 +646,57 @@ async function refreshMeeting(trigger, meetingId) {
     });
   } catch (error) {
     if (requested === readRoute() && requestingActor === actorId) say(error.message, 'error');
+  } finally {
+    trigger.disabled = false;
+  }
+}
+
+async function openBlockHistory(trigger, meetingId) {
+  const { blockId } = trigger.dataset;
+  const requested = readRoute();
+  const requestingActor = actorId;
+  const initialStage = stage;
+  const initialWorkspace = workspace;
+  const sameView = () => requested === readRoute() && requestingActor === actorId && initialStage === stage && initialWorkspace === workspace;
+  trigger.disabled = true;
+  try {
+    const history = await api(`/api/meetings/${encodeURIComponent(meetingId)}/blocks/${encodeURIComponent(blockId)}/history`);
+    if (!sameView() || busy || dialog.open) return;
+
+    const versions = history.versions.toReversed();
+    const canRestore = history.editable && !dirty && versions.length > 1;
+    const options = versions.map((version) => {
+      const author = version.author?.name ?? '未記錄作者';
+      const status = version.revision === history.currentRevision ? ' · 目前內容' : '';
+      return `<option value="${version.revision}">修訂 ${version.revision} · ${h(author)}${status}</option>`;
+    });
+    const instruction = canRestore ? '內容有變動時會另存為新修訂，保留之前的修改。' : dirty ? '目前有未儲存的草稿。請先完成儲存，再還原舊版。' : '';
+    openDialog('區塊修改歷程', `${instruction ? `<p>${instruction}</p>` : ''}
+      <label>查看修訂<select name="version" ${versions.length === 1 ? 'disabled' : ''}>${options.join('')}</select></label>
+      <div class="block-history-preview" aria-live="polite"></div>`, canRestore ? '還原為新修訂' : '', async (data) => {
+      const fromRevision = Number(data.get('version'));
+      if (fromRevision === history.currentRevision) return false;
+      if (!await act('restoreBlock', { meetingId, blockId, fromRevision, expectedRevision: history.currentRevision, editEpoch: history.editEpoch })) return false;
+      loadMeetingDraft(workspace.meetings.find(({ id }) => id === meetingId));
+      render();
+      say('已套用所選修訂內容。');
+      return true;
+    });
+    const picker = dialog.querySelector('select[name="version"]');
+    const preview = dialog.querySelector('.block-history-preview');
+    const submit = dialog.querySelector('button[type="submit"]');
+    const showVersion = () => {
+      const version = versions.find(({ revision }) => revision === Number(picker.value));
+      const attribution = !version.author ? '既有內容，未記錄作者或日期' : version === versions.at(-1) ? `原作者 ${version.author.name}` : `修改者 ${version.author.name}`;
+      const time = version.at ? ` · ${formattedDateTime(version.at)}` : '';
+      const source = version.restoredFrom === undefined ? '' : ` · 還原自修訂 ${version.restoredFrom}`;
+      preview.innerHTML = `<p class="muted">${h(attribution + time + source)}</p>${blocksHtml([version.block])}`;
+      if (submit) submit.disabled = version.revision === history.currentRevision;
+    };
+    picker.addEventListener('change', showVersion);
+    showVersion();
+  } catch (error) {
+    if (sameView()) say(error.message, 'error');
   } finally {
     trigger.disabled = false;
   }
@@ -623,10 +810,11 @@ function editStructure(action, trigger) {
 }
 
 function newMeeting() {
+  const spaceId = activeSpaceId;
   openDialog('建立會議', `<label>會議名稱<input name="title" required maxlength="120" autofocus></label>
     <label>會議日期<input name="date" type="date" value="${choiceDate(new Date()).slice(0, 10)}" required></label>
     <label class="choice"><input name="carry" type="checkbox" checked>帶入同空間未結案事項</label>`, '建立', async (data) => {
-    if (!await act('createMeeting', { title: data.get('title'), date: data.get('date'), carry: data.has('carry') })) return false;
+    if (!await act('createMeeting', { spaceId, title: data.get('title'), date: data.get('date'), carry: data.has('carry') })) return false;
     clearDraft();
     go(`meeting/${encodeURIComponent(workspace.meetings[0].id)}`);
     say('會議已建立。');
@@ -634,16 +822,172 @@ function newMeeting() {
   });
 }
 
+function newSpace() {
+  openDialog('建立會議空間', '<label>空間名稱<input name="name" maxlength="80" required autofocus></label>', '建立', async (data) => {
+    if (!await act('createSpace', { name: data.get('name') })) return false;
+    switchSpace(workspace.spaces.at(-1).id);
+    say('會議空間已建立。');
+    return true;
+  });
+}
+
+function changeSpaceMember(memberId) {
+  const spaceId = activeSpaceId;
+  const save = async (input) => {
+    if (!await act('saveSpaceMember', { spaceId, ...input })) return false;
+    render();
+    say(memberId ? '已移出這個空間。' : '已加入這個空間。');
+    return true;
+  };
+  if (memberId) {
+    openDialog('移出空間成員', `<p>將 ${h(memberName(memberId))} 移出目前空間？</p>`, '移出', () => save({ memberId }));
+  } else {
+    openDialog('加入空間成員', '<p>加入後可查看本空間的歷史及未來共同會議。</p><label>模擬帳號<input type="email" name="email" maxlength="160" required></label>',
+      '加入', (data) => save({ email: data.get('email') }));
+  }
+}
+
 async function submitReview(meeting) {
   if (!await saveDraft()) return;
   render();
-  const due = choiceDate(new Date(Date.now() + workspace.settings.reviewHours * 3600000));
+  const current = workspace.meetings.find(({ id }) => id === meeting.id);
+  const number = current.reviews.length + 1;
+  const due = choiceDate(new Date(Date.now() + currentSpace().reviewHours * 3600000));
   openDialog('送出本版確認', `<p>送出後會保留本版文件、確認名單和截止時間。</p>
     <label>確認截止（台北時間）<input type="datetime-local" name="deadline" value="${due}" required></label>
-    <fieldset><legend>確認名單</legend>${actorOptions(meeting.participantIds, meeting.participantIds)}</fieldset>`, '送審', async (data) => {
-    if (!await act('submitReview', { meetingId: meeting.id, deadline: `${data.get('deadline')}:00+08:00`, reviewerIds: data.getAll('member') })) return false;
-    stage = 'review'; render(); say('本版已送審。'); return true;
+    <fieldset><legend>確認名單</legend>${actorOptions(current.participantIds, current.participantIds)}</fieldset>
+    <label class="notification-field">通知預覽<textarea name="preview" rows="6" readonly></textarea></label>`, '送審', async (data) => {
+    if (!await act('submitReview', { meetingId: current.id, deadline: `${data.get('deadline')}:00+08:00`, reviewerIds: data.getAll('member') })) return false;
+    stage = 'review'; render(); say('本版已送審。可開啟「送審通知」複製文字與連結。'); return true;
   });
+  const deadlineInput = dialog.querySelector('input[name="deadline"]');
+  const preview = dialog.querySelector('textarea[name="preview"]');
+  const update = () => {
+    const value = Date.parse(`${deadlineInput.value}:00+08:00`);
+    preview.value = Number.isFinite(value) ? notificationText(number, value) : '請設定回覆期限。';
+  };
+  deadlineInput.addEventListener('input', update);
+  update();
+}
+
+function notificationText(number, deadline, link = '送審後產生本版連結') {
+  return [
+    `會議紀錄確認通知｜第 ${number} 版`,
+    '',
+    `請於 ${formattedDateTime(deadline)}（台北時間）前開啟連結，確認本版或提出修正意見。`,
+    '逾期未回覆視為同意。確認完成且修正意見處理完畢後，由主持人或紀錄者手動定稿。',
+    '',
+    '會議連結',
+    link,
+  ].join('\n');
+}
+
+function finalNotificationText(number, at, link) {
+  return [
+    `會議紀錄定稿通知｜第 ${number} 版`,
+    '',
+    `本版已於 ${formattedDateTime(at)}（台北時間）正式定稿。`,
+    '請登入後開啟正式紀錄連結。',
+    '',
+    '正式紀錄連結',
+    link,
+  ].join('\n');
+}
+
+async function openNotification(trigger, meetingId, number, kind) {
+  const requested = readRoute();
+  const requestingActor = actorId;
+  const sameView = () => requested === readRoute() && requestingActor === actorId;
+  const final = kind === 'final';
+  const endpoint = `/api/meetings/${encodeURIComponent(meetingId)}/${kind}/${number}/notification`;
+  const linkLabel = final ? '正式紀錄連結' : '會議連結';
+  trigger.disabled = true;
+  try {
+    const notice = await api(endpoint);
+    if (!sameView() || busy || dialog.open) return;
+    const url = final ? finalUrl(meetingId, notice.number) : reviewUrl(meetingId, notice.number);
+    const link = new URL(url, `${location.origin}${location.pathname}`).href;
+    const message = final ? finalNotificationText(notice.number, notice.at, link) : notificationText(notice.number, notice.deadline, link);
+    openDialog(final ? '定稿通知' : '送審通知', `<p>勾選這次要通知的成員，即可複製對象、通知文字或本版連結。</p>
+      <fieldset class="notification-recipients"><legend>通知對象</legend><div data-notice-recipients></div></fieldset>
+      <label class="notification-field">收件地址<input name="recipients" readonly></label>
+      <label class="notification-field">通知文字<textarea name="message" rows="7" readonly>${h(message)}</textarea></label>
+      <label class="notification-field">${linkLabel}<input name="link" readonly value="${h(link)}"></label>
+      <div class="actions notification-actions">
+        <button type="button" class="secondary" data-copy="recipients">複製通知對象</button>
+        <button type="button" class="primary" data-copy="message">${final ? '複製定稿通知' : '複製通知文字'}</button>
+        <button type="button" class="secondary" data-copy="link">複製${linkLabel}</button>
+      </div><p class="notification-status" role="status" aria-live="polite"></p>`);
+    const form = dialog.querySelector('form');
+    const list = form.querySelector('[data-notice-recipients]');
+    const feedback = form.querySelector('.notification-status');
+    const problem = form.querySelector('.modal-error');
+    const buttons = [...form.querySelectorAll('[data-copy]')];
+    const checked = () => new Set(Array.from(list.querySelectorAll('input:checked'), ({ value }) => value));
+    let recipients = notice.recipients;
+    let copying = false;
+    let unavailable = false;
+    function renderRecipients(selection) {
+      list.innerHTML = recipients.map(({ id, name, email }) => `<label class="choice"><input type="checkbox" value="${h(id)}" ${selection.has(id) ? 'checked' : ''}>
+        <span>${h(name)} <small>${h(email)}</small></span></label>`).join('');
+    }
+    function syncCopyFields() {
+      const selected = checked();
+      form.elements.recipients.value = recipients.filter(({ id }) => selected.has(id)).map(({ email }) => email).join(', ');
+      buttons.forEach((control) => { control.disabled = copying || unavailable || (control.dataset.copy !== 'link' && !selected.size); });
+    }
+    renderRecipients(new Set(notice.defaultRecipientIds ?? recipients.map(({ id }) => id)));
+    syncCopyFields();
+    list.addEventListener('change', syncCopyFields);
+    form.addEventListener('click', async (event) => {
+      const control = event.target.closest('[data-copy]');
+      if (!control || copying || unavailable) return;
+      copying = true;
+      feedback.textContent = problem.textContent = '';
+      syncCopyFields();
+      try {
+        const latest = await api(endpoint);
+        if (!sameView() || !dialog.open || !form.isConnected) return;
+        const selection = checked();
+        const changed = recipients.length !== latest.recipients.length || recipients.some((person, index) => person.id !== latest.recipients[index].id);
+        recipients = latest.recipients;
+        if (changed) renderRecipients(selection);
+        if ([...selection].some((id) => !recipients.some((person) => person.id === id))) {
+          problem.textContent = '通知資格已變更，請核對對象後再複製。';
+          return;
+        }
+        syncCopyFields();
+        const field = form.elements.namedItem(control.dataset.copy);
+        if (!field.value) return;
+        try {
+          await navigator.clipboard.writeText(field.value);
+          feedback.textContent = `已${control.textContent}。`;
+        } catch {
+          field.focus();
+          field.select();
+          feedback.textContent = '已選取內容，請使用瀏覽器的複製功能。';
+        }
+      } catch (error) {
+        if (sameView() && dialog.open && form.isConnected) {
+          unavailable = [403, 404, 409].includes(error.status);
+          if (unavailable) {
+            recipients = [];
+            renderRecipients(new Set());
+            form.elements.message.value = '';
+            form.elements.link.value = '';
+          }
+          problem.textContent = error.message;
+        }
+      } finally {
+        copying = false;
+        syncCopyFields();
+      }
+    });
+  } catch (error) {
+    if (sameView()) say(error.message, 'error');
+  } finally {
+    trigger.disabled = false;
+  }
 }
 
 async function meetingAction(action, trigger) {
@@ -651,9 +995,10 @@ async function meetingAction(action, trigger) {
   if (!meeting) return;
   const meetingId = meeting.id;
   const review = meeting.reviews.at(-1);
-  const reviewNumber = review?.number;
+  const reviewNumber = Number(trigger.dataset.review ?? review?.number);
   switch (action) {
     case 'refresh-meeting': await refreshMeeting(trigger, meetingId); break;
+    case 'block-history': await openBlockHistory(trigger, meetingId); break;
     case 'show-retained-draft':
       openDialog('保留的草稿', draftContents(retainedDraft.doc, retainedDraft.ids));
       break;
@@ -669,6 +1014,8 @@ async function meetingAction(action, trigger) {
       }
       break;
     case 'submit-review': await submitReview(meeting); break;
+    case 'review-notification': await openNotification(trigger, meetingId, reviewNumber, 'reviews'); break;
+    case 'final-notification': await openNotification(trigger, meetingId, meeting.final.reviewNumber, 'final'); break;
     case 'confirm-review':
       if (await act('respond', { meetingId, reviewNumber, decision: 'confirmed' })) { render(); say('已確認本版。'); }
       break;
@@ -685,9 +1032,9 @@ async function meetingAction(action, trigger) {
       });
       break;
     case 'finalize':
-      openDialog('正式定稿', '<p>定稿後會鎖定本版內容，並將待定稿事項加入追蹤清單。</p>', '確認定稿', async () => {
+      openDialog('正式定稿', '<p>定稿後會鎖定本版內容、建立追蹤事項，並提供定稿通知。</p>', '確認定稿', async () => {
         if (!await act('finalize', { meetingId, reviewNumber })) return false;
-        render(); say('已定稿，追蹤事項已更新。'); return true;
+        render(); say('已定稿，追蹤事項已更新。可開啟「定稿通知」複製文字與連結。'); return true;
       });
       break;
     case 'show-review': {
@@ -714,7 +1061,7 @@ async function meetingAction(action, trigger) {
 }
 
 function updateTask(id) {
-  const task = workspace.tasks.find((item) => item.id === id);
+  const task = spaceTasks().find((item) => item.id === id);
   openDialog('新增追蹤進度', `<label>狀態<select name="status">${Object.entries(taskStates).map(([key, label]) => `<option value="${key}" ${key === task.status ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
     <label>進度說明<textarea name="note" rows="4" required maxlength="2000"></textarea></label>`, '儲存進度', async (data) => {
     if (!await act('updateTracking', { taskId: id, status: data.get('status'), note: data.get('note') })) return false;
@@ -734,6 +1081,9 @@ content.addEventListener('click', async (event) => {
   if (!trigger || busy) return;
   const action = trigger.dataset.action;
   if (action === 'new-meeting') newMeeting();
+  else if (action === 'new-space') newSpace();
+  else if (action === 'add-space-member') changeSpaceMember();
+  else if (action === 'remove-space-member') changeSpaceMember(trigger.dataset.member);
   else if (action === 'download-word') await downloadWord(trigger);
   else if (action === 'print-page') window.print();
   else if (action === 'update-task') updateTask(trigger.dataset.task);
@@ -783,43 +1133,89 @@ document.addEventListener('paste', (event) => {
 });
 
 content.addEventListener('submit', async (event) => {
-  if (event.target.id !== 'settings-form') return;
+  const form = event.target;
+  if (!['settings-form', 'signin-form'].includes(form.id)) return;
   event.preventDefault();
-  const data = new FormData(event.target);
-  if (await act('saveSettings', { folder: data.get('folder'), reviewHours: Number(data.get('reviewHours')) })) { render(); say('本機設定已儲存。'); }
+  const data = new FormData(form);
+  if (form.id === 'signin-form') {
+    const submit = form.querySelector('button[type="submit"]');
+    const errorBox = form.querySelector('.signin-error');
+    submit.disabled = true;
+    errorBox.textContent = '';
+    try { enter(await api('/api/login', { email: data.get('email'), code: data.get('code') })); }
+    catch (error) { errorBox.textContent = error.message; }
+    finally { submit.disabled = false; }
+    return;
+  }
+  if (await act('saveSettings', { spaceId: activeSpaceId, folder: data.get('folder'), reviewHours: Number(data.get('reviewHours')) })) {
+    render(); say('空間設定已儲存。');
+  }
 });
 
-actorPicker.addEventListener('change', async () => {
-  const chosen = actorPicker.value;
-  if (!await saveDraft()) { actorPicker.value = actorId; return; }
-  const previous = actorId;
-  actorId = chosen;
-  content.inert = true;
-  actorPicker.disabled = true;
+function switchSpace(id) {
+  selectSpace(id);
+  clearDraft();
+  history.pushState(null, '', '#meetings');
+  lastRoute = readRoute();
+  render();
+}
+
+spacePicker.addEventListener('change', async () => {
+  const chosen = spacePicker.value;
+  if (!await saveDraft()) { spacePicker.value = activeSpaceId ?? ''; return; }
+  lockWorkspace(true);
   try {
-    clearDraft(); await refresh();
-    sessionStorage.setItem('smart-meeting-demo-actor', actorId);
-  } catch (error) { actorId = previous; render(); say(error.message, 'error'); }
-  finally { content.inert = false; actorPicker.disabled = false; }
+    workspace = await api('/api/workspace');
+    switchSpace(chosen);
+    if (chosen !== activeSpaceId) say('這個空間已無法使用。', 'error');
+  } catch (error) {
+    if (workspace) { spacePicker.value = activeSpaceId; say(error.message, 'error'); }
+  } finally {
+    lockWorkspace(false);
+  }
+});
+
+signout.addEventListener('click', () => {
+  const closeSession = async () => {
+    lockWorkspace(true);
+    try {
+      await api('/api/logout', {});
+      history.replaceState(null, '', '#home');
+      showSignIn();
+      return true;
+    } catch (error) {
+      if (workspace) say(error.message, 'error');
+      return false;
+    } finally {
+      lockWorkspace(false);
+    }
+  };
+  if (dirty) openDialog('登出模擬帳號', '<p>目前有尚未儲存的修改，登出後這些修改會清除。</p>', '登出', closeSession);
+  else void closeSession();
 });
 
 window.addEventListener('hashchange', async () => {
   const requested = readRoute();
-  if (requested === lastRoute) return;
-  if (!await saveDraft()) { go(lastRoute); return; }
-  lastRoute = requested;
-  render();
+  if (!workspace || requested === lastRoute) return;
+  if (!await saveDraft()) {
+    if (workspace && requested === readRoute()) history.replaceState(null, '', `#${lastRoute}`);
+    return;
+  }
+  lockWorkspace(true);
+  try {
+    workspace = await api('/api/workspace');
+    lastRoute = readRoute();
+    render();
+  } catch (error) {
+    if (workspace) { history.replaceState(null, '', `#${lastRoute}`); say(error.message, 'error'); }
+  } finally {
+    lockWorkspace(false);
+  }
 });
 
 window.addEventListener('beforeunload', (event) => {
   if (dirty) { event.preventDefault(); event.returnValue = ''; }
 });
 
-try { await refresh(); }
-catch (error) {
-  if (actorId !== 'xiaoan') {
-    actorId = 'xiaoan';
-    sessionStorage.removeItem('smart-meeting-demo-actor');
-    try { await refresh(); } catch { content.innerHTML = '<p class="empty">無法載入本機工作空間。</p>'; }
-  } else content.innerHTML = `<p class="empty">${h(error.message)}</p>`;
-}
+try { enter(await api('/api/workspace')); }
+catch (error) { showSignIn(error.status === 401 ? '' : error.message); }
