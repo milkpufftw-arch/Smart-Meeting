@@ -1,5 +1,29 @@
 # 智慧會議系統｜Smart Meeting Workspace
 
+## 新帳號接續與復原
+
+智慧會議系統協助社福機構準備、共同紀錄、定稿與追蹤會議。現階段使用 Git 與 Markdown 閱讀器即可，尚無可安裝程式、套件或環境變數。
+
+使用有儲存庫權限的新帳號，在新目錄執行以下指令。
+
+    git clone --branch codex/ai-handoff https://github.com/milkpufftw-arch/Smart-Meeting.git
+    cd Smart-Meeting
+    git status -sb
+    git rev-parse HEAD
+    git ls-remote origin refs/heads/codex/ai-handoff
+
+核對最後兩個指令的 SHA 與交接回報。分支若已前進，先用 git log 確認歷程。若只有 ZIP，解壓至空目錄閱讀，恢復 GitHub 存取後再與新 clone 比對。寫入權限由新帳號另行取得。
+
+依序閱讀 [AGENTS](AGENTS.md)、本頁、[專案狀態](PROJECT_STATUS.md) 和 [更新紀錄](CHANGELOG.md)。根目錄保留 v1.1 基線。後續成果見 [M0-A 報告](handoff/M0-A.md)、[v1.2 導覽](handoff/v1.2/README.md) 及 [39 項決策](handoff/v1.2/PRODUCT_REQUIREMENTS.md)。
+
+新對話可貼入以下指示。
+
+> 從 Smart-Meeting 的 codex/ai-handoff 分支接續，先讀根目錄三份管理文件、核對遠端 SHA 及未提交變更，依 PROJECT_STATUS.md 回報進度與待辦，等待我指定下一階段。
+
+---
+
+> 下方保留 v1.1 交付時的歷史內容。現況以本頁上方及根目錄 PROJECT_STATUS.md 為準。
+
 > 開發文件包 v1.1 · 2026-12-12（民國 115 年）  
 > 狀態：產品規格基線，僅文件交付；尚未實作、測試、建立 Repository 或部署。
 
