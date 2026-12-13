@@ -16,6 +16,8 @@
 
 依序閱讀 [AGENTS](AGENTS.md)、本頁、[專案狀態](PROJECT_STATUS.md) 和 [更新紀錄](CHANGELOG.md)。根目錄保留 v1.1 基線。後續成果見 [M0-A 報告](handoff/M0-A.md)、[v1.2 導覽](handoff/v1.2/README.md) 及 [39 項決策](handoff/v1.2/PRODUCT_REQUIREMENTS.md)。
 
+完成上述 Git 核對後，請查閱 [專案接手確認報告](handoff/TAKEOVER.md)，了解 v1.2 的規格差異、尚待核定事項及 M0-B 的啟動條件。現階段復原與接手只需 Git 和 Markdown 閱讀器，M0-B 仍待另行授權。
+
 新對話可貼入以下指示。
 
 > 從 Smart-Meeting 的 codex/ai-handoff 分支接續，先讀根目錄三份管理文件、核對遠端 SHA 及未提交變更，依 PROJECT_STATUS.md 回報進度與待辦，等待我指定下一階段。
