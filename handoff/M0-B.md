@@ -8,7 +8,13 @@
 
 使用者已核定接手報告並授權 M0-B。先用獨立測試帳號及合成資料驗證個人 Gmail 身分、實體 Drive 權限和撤權，通過後才驗零來源、零 AI 的主管會議。正式環境操作及 M1 均在授權範圍之外。[接手確認報告](TAKEOVER.md) · [開發計畫](v1.2/CODEX_DEVELOPMENT_PLAN.md)
 
-Codex Cloud 的這次工作環境未配置可用 Google 測試身分，亦無可用的 Apps Script CLI 登入。已提出透過共用 Cloud 桌面登入，或使用已配置的隔離沙盒，待測試帳號就緒。基線抓取後為 0／0，原工作樹乾淨。這次尚未建立 Apps Script 沙盒部署、Drive 檔或 Google 權限。
+初次執行時，Codex Cloud 的工作環境未配置可用 Google 測試身分，亦無可用的 Apps Script CLI 登入。這次尚未建立 Apps Script 沙盒部署、Drive 檔或 Google 權限。
+
+### 2026-12-13 續測
+
+使用者回報四個獨立 Gmail 測試帳號已登入共用 Cloud 桌面。以 `f78190dfb2eb5ede0d28e8e46f249f777a89aa16` 接續，抓取後與遠端差異 0／0，原工作樹乾淨。實際透過這則對話的共用 Chrome 開啟 Apps Script 管理入口，頁面轉到 Google 開發者說明。開啟 My Drive 則顯示「Sign in to continue to Google Drive」與帳號輸入欄，未顯示可選帳號。這個瀏覽器工作階段尚無可確認的測試登入，因此第一關仍為 BLOCKED。登入畫面只證明目前的工作階段需要登入，尚無撤權或配置失敗的結果。已保留 Drive 登入頁供使用者確認該視窗或提供正確的 Chrome 設定檔。
+
+本次在 Node v24.22.3 重新執行 `node --test handoff/m0-b/probe/check.mjs`，7 通過、0 失敗。Google 沙盒實測仍為 0 項，零來源、零 AI 主管會議依安全門檻維持 NOT_RUN。未建立測試檔、授權或部署。
 
 | 檢驗 | 需求／案例 | 結果與證據 |
 |---|---|---|
