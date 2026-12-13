@@ -16,7 +16,7 @@
 
 依序閱讀 [AGENTS](AGENTS.md)、本頁、[專案狀態](PROJECT_STATUS.md) 和 [更新紀錄](CHANGELOG.md)。根目錄保留 v1.1 基線。後續成果見 [M0-A 報告](handoff/M0-A.md)、[v1.2 導覽](handoff/v1.2/README.md) 及 [39 項決策](handoff/v1.2/PRODUCT_REQUIREMENTS.md)。
 
-完成上述 Git 核對後，請查閱 [專案接手確認報告](handoff/TAKEOVER.md) 與 [M0-B 技術驗證紀錄](handoff/M0-B.md)。目前仍無可安裝產品。M0-B 探針只供獨立測試帳號與合成資料，請在可切換測試身分的隔離瀏覽器中依驗證紀錄使用。本機模擬檢查以 Node.js 執行 `node --test handoff/m0-b/probe/check.mjs`。
+完成上述 Git 核對後，請查閱 [專案接手確認報告](handoff/TAKEOVER.md) 與 [M0-B 技術驗證紀錄](handoff/M0-B.md)。目前仍無可安裝產品。M0-B 探針會要求測試帳號的 Drive 唯讀授權，請用沒有正式資料的獨立測試帳號並依驗證紀錄使用。本機模擬檢查以 Node.js 執行 `node --test handoff/m0-b/probe/check.mjs`。
 
 新對話可貼入以下指示。
 
