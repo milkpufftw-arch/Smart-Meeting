@@ -1,0 +1,38 @@
+# M0-B 技術驗證紀錄
+
+2026-12-13｜接續基線 `d88808331e8ae4f955f50f1c4d83fec88ed6bd77`｜分支 `codex/ai-handoff`
+
+**目前判定為 NO-GO。** 個人 Gmail 多帳號、Drive 隔離及撤權實測受阻，安全門檻仍未取得通過證據。此判定適用於是否前進，候選架構的實測結果仍待取得。
+
+## 授權與執行狀態
+
+使用者已核定接手報告並授權 M0-B。先用獨立測試帳號及合成資料驗證個人 Gmail 身分、實體 Drive 權限和撤權，通過後才驗零來源、零 AI 的主管會議。正式環境操作及 M1 均在授權範圍之外。[接手確認報告](TAKEOVER.md) · [開發計畫](v1.2/CODEX_DEVELOPMENT_PLAN.md)
+
+Codex Cloud 的這次工作環境未配置可用 Google 測試身分，亦無可用的 Apps Script CLI 登入。已提出透過共用 Cloud 桌面登入，或使用已配置的隔離沙盒，待測試帳號就緒。基線抓取後為 0／0，原工作樹乾淨。這次尚未建立 Apps Script 沙盒部署、Drive 檔或 Google 權限。
+
+| 檢驗 | 需求／案例 | 結果與證據 |
+|---|---|---|
+| 官方平台限制 | R01、R02、R23 | 已查閱 Apps Script Session、Web Apps、Drive 權限及配額文件，HTTP 200。有文件證據，實際帳號行為未測。 |
+| 本機探針 | T01、T02、T30 的部分拒絕邏輯 | `node --test handoff/m0-b/probe/check.mjs`，Node v24.22.3，2026-12-13 UTC，7 通過、0 失敗。測試替身覆蓋操作者與執行者不同、空白身分、非成員、範圍外請求、下一次呼叫拒絕已停用成員、Drive 讀取失敗及錯誤設定。 |
+| 個人 Gmail 真實操作者 | R01、T01、T40 | **BLOCKED**。兩種執行模式、部署者與兩名授權成員分開辨識、未登入及非成員行為待用獨立帳號查證。 |
+| 實體 Drive 與範圍隔離 | R02、R22、R23、T02–T04、T44 | **BLOCKED**。應用與直接連結、兩套安裝、一般與機密分檔、直接和繼承權限都待沙盒實測。 |
+| 應用及 Drive 撤權 | R01、R02、R22、R23、T30、T41、T44 | **BLOCKED**。尚未取得停用後下一次請求、舊連結與父層或群組授權撤除後的實際結果。 |
+| 零來源、零 AI 主管會議 | R25–R27、T18–T22、T33–T39 相關步驟 | **NOT_RUN**。待前一關通過。後續文件、表格、定稿、兩種匯出、追蹤、10 人同編與 50 頁量測均未執行。 |
+
+上述 7 例是探針的本機測試。Google 沙盒案例執行 0、通過 0、失敗 0。v1.2 的 78 個產品驗收案例均未完整執行。文件檢核通過 61 處本地連結及錨點，探針的 manifest 限於身分電子郵件與 Drive 唯讀範圍。
+
+## 候選配置與風險
+
+- **以部署者執行。** 執行身分是部署者。官方說明這類 Web App 認不出未自行授權腳本的使用者電子郵件，並指出同網域等例外。個人 Gmail 方案必須實證可信操作者，空白身分應拒絕。不得把執行者身分用作操作者。[Apps Script Session](https://developers.google.com/apps-script/reference/base/session) · [Web Apps](https://developers.google.com/apps-script/guides/web)
+- **以登入者執行。** 執行者受自己的 OAuth 授權與 Drive 權限限制。即使可辨識操作者，若應用讀寫後端儲存需要將原始檔直接分享給一般成員，該配置視為不符合隔離門檻。須驗證身分與私有後端操作都成立。[Web Apps](https://developers.google.com/apps-script/guides/web)
+- **Drive 撤權。** 文件說明父層權限通常向下繼承，不能靠移除子檔案的直接權限縮減繼承權限。撤權需由舊帳號重開應用與 Drive 舊連結實測；具較窄受眾的檔使用獨立私有儲存位置。[Drive 權限管理](https://developers.google.com/workspace/drive/api/guides/manage-sharing)
+- **配額與選型。** 截至查核時，官方個人帳號表列每次執行 6 分鐘、每使用者同時 30 次、每指令碼同時 1,000 次。這些為平台表列額度，實際並行與輸出仍需測量。本次待選執行身分、OAuth、儲存分割與工具，未採購服務。[Apps Script 配額](https://developers.google.com/apps-script/guides/services/quotas)
+
+## 第一關續測方式
+
+1. 以一名部署者、兩名授權成員及一名非成員的獨立 Gmail 測試身分建立隔離環境。建立兩套安裝及私有合成檔，分別涵蓋一般共享、機密限制及後端私有儲存。使用限制為需登入的測試部署，比較以部署者與以登入者執行，分開記錄兩者結果。
+2. 沙盒可使用 [最小探針](m0-b/probe/Code.gs) 與 [測試範圍設定](m0-b/probe/appsscript.json)。只在測試專案的 Script Properties 登錄 `M0B_ACTORS`，值為含 `email`（小寫）、`alias`（A1 至 A9）、`active`、`fixtures` 的 JSON 陣列。`fixtures` 按實際角色給定 `ordinary`、`restricted`、`privateStorage`。`M0B_ordinary_FILE_ID`、`M0B_restricted_FILE_ID`、`M0B_privateStorage_FILE_ID` 分別指向純文字合成檔，文字為 `M0B_ORDINARY_FIXTURE`、`M0B_RESTRICTED_FIXTURE`、`M0B_PRIVATE_STORAGE_FIXTURE`。在沙盒 Web App 以 `fixture` 選擇測試類型，探針僅回傳角色代號、執行身分相對結果及狀態，帳號、檔案 ID 與檔案內容不進證據。`drive.readonly` 僅供無正式資料的沙盒量測，正式 OAuth 範圍待選型驗證。
+3. 由角色各自開啟應用與合成檔連結。記錄驗證時間、執行模式、角色代號、當下 ACL 類型、預期與實際。對一般成員，獲准的應用操作應成立，後端儲存檔直接開啟應被拒絕。跨空間、跨安裝、非成員與機密範圍的拒絕均需另測。先確認撤權前可讀，接著停用成員、移除測試檔直接與繼承授權，再用原帳號重開原連結。探針只驗有限的讀取路徑，寫入與實體撤權仍以實際沙盒檢查採證。
+4. 第一關證據達標後，才驗零來源、零 AI 主管會議。保留最初會前內容與兩張表格、確認名單與同版結果，核對 DOCX／PDF 的逐格值、版次、跨頁、舊追蹤 ID，並記錄來源與 AI 呼叫數均為 0。結束時撤銷測試分享和測試部署、保留去識別化證據。若違反任何安全門檻，停止受影響配置並記錄重測條件。
+
+本次成果僅包含 M0-B 探針、模擬檢查及受阻紀錄。現階段停止於 M0-B，執行身分與架構決策留待取得真實證據後判定。
