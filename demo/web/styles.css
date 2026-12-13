@@ -207,6 +207,43 @@ fieldset { border: 1px solid var(--line); border-radius: 7px; margin: 10px 0; }
 body:has(dialog[open]) #notice.notice { display: none; }
 dialog .modal-error { color: #8b3030; margin-top: 10px; font-size: .85rem; }
 
+.print-mode main { max-width: 960px; }
+.print-controls { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+.print-controls .back-link { margin: 0; }
+.print-record { background: white; border: 1px solid var(--line); border-radius: 8px; padding: clamp(14px, 3vw, 34px); overflow-wrap: anywhere; }
+.print-title { border-bottom: 1px solid #b9c8cf; margin-bottom: 18px; }
+.print-title p, .print-deadline { color: #435668; font-size: .85em; }
+.print-title h1 { margin: 4px 0 9px; }
+.print-meta { display: flex; flex-wrap: wrap; column-gap: 19px; row-gap: 2px; padding-bottom: 11px; }
+.print-meta div { justify-content: start; font-size: .86em; gap: 6px; }
+.print-meta dd { text-align: start; }
+.print-record h2 { margin: 15px 0 5px; }
+.print-record h3 { margin: 11px 0 5px; }
+.print-copy { white-space: pre-wrap; margin: 4px 0 10px; }
+.print-table { width: 100%; table-layout: fixed; border-collapse: collapse; margin: 5px 0 14px; }
+.print-table :is(th, td) { border: 1px solid #adbdc9; text-align: left; vertical-align: top; padding: 5px 7px; white-space: pre-wrap; }
+.print-table th { background: #e9f2f5; }
+
+@page {
+  size: A4;
+  margin: 15mm 16mm 17mm;
+  @bottom-center { content: '第 ' counter(page) ' 頁'; font-size: 9pt; color: #435668; }
+}
+
+@media print {
+  body.print-mode { background: #fff; color: #171f25; font-family: 'Noto Sans CJK TC', 'Microsoft JhengHei', system-ui, sans-serif; font-size: 10pt; }
+  .print-mode :is(.sidebar, .topbar, .skip, .print-controls, #notice) { display: none !important; }
+  .print-mode .app-shell { margin: 0; }
+  .print-mode main { margin: 0; max-width: none; padding: 0; }
+  .print-record { border: 0; border-radius: 0; padding: 0; print-color-adjust: exact; }
+  .print-record :is(h1, h2, h3, .print-deadline) { break-after: avoid; }
+  .print-title { break-inside: avoid; }
+  .print-title h1 { font-size: 20pt; line-height: 1.25; }
+  .print-table thead { display: table-header-group; }
+  .print-table tr { break-inside: avoid; }
+  .print-table :is(th, td) { padding: 3pt 4pt; }
+}
+
 @media (max-width: 1080px) {
   .sidebar { width: 184px; }
   .app-shell { margin-left: 184px; }

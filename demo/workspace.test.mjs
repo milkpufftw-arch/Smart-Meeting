@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import { inflateRawSync } from 'node:zlib';
 import { test } from 'node:test';
-import { applyWorkspaceAction, workspaceView } from './domain.mjs';
+import { applyWorkspaceAction, finalizedRecord, workspaceView } from './domain.mjs';
+import { meetingDocx } from './docx.mjs';
 import { sampleWorkspace } from './seed.mjs';
 
 const meetingId = 'december-supervisors';
@@ -76,4 +78,50 @@ test('test settings reject real service identifiers and revoked reviewer blocks 
   state = run(state, 'saveMember', { memberId: 'yucheng', active: false });
   assert.throws(() => workspaceView(state, 'yucheng'), /有效的模擬身分/);
   assert.throws(() => run(state, 'finalize', { reviewNumber: 1 }, 'xiaoan', Date.parse(deadline)), /成員已停用/);
+});
+
+test('exports use the approved snapshot and reject unfinished meetings or inactive actors', () => {
+  let state = run(sampleWorkspace(), 'startMeeting');
+  assert.throws(() => finalizedRecord(state, 'xiaoan', meetingId), /定稿後才能輸出/);
+  const document = structuredClone(state.meetings[0].document);
+  document.blocks[2].cells[1][1] = '001\n=文字 & <符號>';
+  state = run(state, 'saveDocument', { document });
+  state = submit(state);
+  assert.throws(() => finalizedRecord(state, 'xiaoan', meetingId), /定稿後才能輸出/);
+  state = run(state, 'respond', { reviewNumber: 1, decision: 'confirmed' });
+  state = run(state, 'finalize', { reviewNumber: 1 }, 'yucheng', Date.parse(deadline));
+  const before = structuredClone(finalizedRecord(state, 'xiaoan', meetingId));
+  state = run(state, 'updateTracking', { taskId: 'TK-002', status: 'closed', note: '後續更新' });
+  state.meetings[0].document.title = '修改測試工作稿';
+  state.members.find(({ id }) => id === 'yucheng').name = '新姓名';
+  assert.deepEqual(finalizedRecord(state, 'xiaoan', meetingId), before);
+  assert.equal(before.blocks[2].cells[1][1], '001\n=文字 & <符號>');
+  assert.deepEqual(before.approvals, [['陳小安', '已確認'], ['林宇承', '逾期視為同意']]);
+  assert.equal(before.tracking[0][0], 'TK-002');
+  assert.equal(before.tracking[0][2], '林宇承');
+  state = run(state, 'saveMember', { memberId: 'yucheng', active: false });
+  assert.throws(() => finalizedRecord(state, 'yucheng', meetingId), /有效的模擬身分/);
+});
+
+test('Word output preserves ordered blocks, cells, page numbering, and compatibility with a prior saved record', () => {
+  const record = finalizedRecord(sampleWorkspace(), 'yiting', 'november-supervisors');
+  record.blocks.splice(1, 0, { type: 'table', caption: '測試表', cells: [['欄位', '數值'], ['001', '第一行\n第二行 & <符號>']] });
+  const file = meetingDocx(record);
+  const parts = new Map();
+  let offset = 0;
+  while (file.readUInt32LE(offset) === 0x04034b50) {
+    const compressedSize = file.readUInt32LE(offset + 18);
+    const nameSize = file.readUInt16LE(offset + 26);
+    const textStart = offset + 30 + nameSize + file.readUInt16LE(offset + 28);
+    parts.set(file.subarray(offset + 30, offset + 30 + nameSize).toString(), inflateRawSync(file.subarray(textStart, textStart + compressedSize)).toString());
+    offset = textStart + compressedSize;
+  }
+  const document = parts.get('word/document.xml');
+  assert.match(parts.get('[Content_Types].xml'), /document\.main\+xml/);
+  assert.match(parts.get('_rels/.rels'), /word\/document\.xml/);
+  assert.match(parts.get('word/footer1.xml'), /w:instr="PAGE"/);
+  assert.match(document, /十一月主管會議[\s\S]+志工培訓規劃[\s\S]+<w:tblHeader\/>[\s\S]+>001<[\s\S]+第一行<\/w:t><w:br\/>[\s\S]+第二行 &amp; &lt;符號&gt;[\s\S]+彙整各組/);
+  assert.match(document, /第 1 版/);
+  assert.match(document, /TK-001/);
+  assert.deepEqual(meetingDocx(record), file);
 });

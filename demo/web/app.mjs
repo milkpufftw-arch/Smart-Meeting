@@ -39,6 +39,8 @@ const button = (label, action, options = '') => `<button type="button" ${options
 const dateLabel = (value) => value.replaceAll('-', ' / ');
 const formattedDateTime = (value) => dateTime.format(new Date(value));
 const meetingUrl = (id) => `#meeting/${encodeURIComponent(id)}`;
+const printUrl = (id) => `#print/${encodeURIComponent(id)}`;
+const finalApi = (id) => `/api/meetings/${encodeURIComponent(id)}/final`;
 
 function say(message, kind = 'success') {
   clearTimeout(noticeTimer);
@@ -52,12 +54,16 @@ function say(message, kind = 'success') {
   noticeTimer = setTimeout(() => { notice.className = ''; notice.textContent = ''; }, 5400);
 }
 
-async function api(path, body) {
-  const response = await fetch(path, {
+function request(path, body) {
+  return fetch(path, {
     method: body ? 'POST' : 'GET',
     headers: { 'X-Demo-Actor': actorId, ...(body && { 'Content-Type': 'application/json' }) },
     body: body && JSON.stringify(body),
   });
+}
+
+async function api(path, body) {
+  const response = await request(path, body);
   const result = await response.json();
   if (!response.ok) throw new Error(result.message);
   return result;
@@ -241,7 +247,7 @@ function renderMeeting(meeting) {
     dirty = false;
   }
   const { participant, recorder, officer } = meetsRole(meeting);
-  const currentReview = meeting.reviews.at(-1);
+  const currentReview = meeting.final ? meeting.reviews.find(({ number }) => number === meeting.final.reviewNumber) : meeting.reviews.at(-1);
   const review = stage === 'review' ? currentReview : null;
   if (review && meeting.phase === 'review') {
     const wait = Date.parse(review.deadline) - Date.now();
@@ -255,6 +261,7 @@ function renderMeeting(meeting) {
     stage === 'minutes' && meeting.phase === 'minutes' && recorder ? button('送審確認', 'submit-review', 'class="primary"') : '',
     stage === 'review' && meeting.phase === 'review' && officer ? button('退回編輯', 'return-minutes', 'class="secondary"') : '',
     stage === 'review' && meeting.phase === 'review' && officer && review ? button('正式定稿', 'finalize', 'class="primary"') : '',
+    stage === 'review' && meeting.phase === 'final' ? `<a class="secondary" href="${printUrl(meeting.id)}">列印／存成 PDF</a>${button('下載 Word', 'download-word', `class="primary" data-meeting="${h(meeting.id)}"`)}` : '',
   ].join('');
   const steps = [['preparation', '會前準備'], ['minutes', '會議紀錄'], ['review', '確認定稿']];
   const stageIndex = steps.findIndex(([id]) => id === stage);
@@ -289,6 +296,59 @@ function renderHistory() {
     <section class="panel"><div class="panel-head"><h2>已定稿</h2></div>${meetingList(workspace.meetings.filter(({ final }) => final))}</section>`;
 }
 
+async function downloadWord(trigger) {
+  trigger.disabled = true;
+  try {
+    const response = await request(`${finalApi(trigger.dataset.meeting)}.docx`);
+    if (!response.ok) throw new Error((await response.json()).message);
+    const filename = /filename\*=UTF-8''([^;]+)/i.exec(response.headers.get('Content-Disposition') || '')?.[1];
+    const url = URL.createObjectURL(await response.blob());
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename ? decodeURIComponent(filename) : 'meeting-record.docx';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    say('已下載定稿 Word。');
+  } catch (error) {
+    say(error.message, 'error');
+  } finally {
+    trigger.disabled = false;
+  }
+}
+
+function printTable(headers, rows) {
+  return `<table class="print-table"><thead><tr>${headers.map((label) => `<th scope="col">${h(label)}</th>`).join('')}</tr></thead>
+    <tbody>${rows.map((row) => `<tr>${row.map((text) => `<td>${h(text)}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+}
+
+async function renderPrint(id) {
+  const requested = readRoute();
+  const printingActor = actorId;
+  const stillCurrent = () => requested === readRoute() && printingActor === actorId;
+  content.innerHTML = '<p class="loading" role="status">讀取凍結的正式版本…</p>';
+  try {
+    const record = await api(finalApi(id));
+    if (!stillCurrent()) return;
+    document.title = `${record.title}－第 ${record.version} 版`;
+    const terms = [['會議日期', dateLabel(record.date)], ['主持人', record.host], ['紀錄者', record.recorder],
+      ['定稿時間', formattedDateTime(record.at)], ['定稿者', record.finalizer]];
+    const blocks = record.blocks.map((block) => {
+      if (block.type === 'heading') return `<h2>${h(block.text)}</h2>`;
+      if (block.type === 'text') return `<p class="print-copy">${h(block.text)}</p>`;
+      const [head, ...rows] = block.cells;
+      return `${block.caption ? `<h3>${h(block.caption)}</h3>` : ''}${printTable(head, rows)}`;
+    }).join('');
+    content.innerHTML = `<div class="print-controls"><a href="${meetingUrl(id)}" class="back-link">‹ 回會議紀錄</a><div class="actions">
+      ${button('下載 Word', 'download-word', `class="secondary" data-meeting="${h(id)}"`)}${button('列印／存成 PDF', 'print-page', 'class="primary"')}</div></div>
+      <article class="print-record"><header class="print-title"><p>正式會議紀錄 · 第 ${record.version} 版</p><h1>${h(record.title)}</h1>
+      <dl class="print-meta">${terms.map(([key, value]) => `<div><dt>${key}</dt><dd>${h(value)}</dd></div>`).join('')}</dl></header>
+      ${blocks}${record.tracking.length ? `<h2>定稿追蹤事項</h2>${printTable(['編號', '事項', '負責人', '期限'], record.tracking)}` : ''}
+      <h2>定稿確認紀錄</h2><p class="print-deadline">確認截止 ${h(formattedDateTime(record.deadline))}（台北時間）</p>${printTable(['確認者', '結果'], record.approvals)}</article>`;
+  } catch (error) {
+    if (stillCurrent()) content.innerHTML = `<div class="empty">${h(error.message)} <a href="#history">回歷史紀錄</a></div>`;
+  }
+}
+
 function renderSettings() {
   if (!currentActor().admin) return `${pageHead('系統設定', '請切換到模擬管理者查看設定。')}<div class="empty">目前的模擬身分沒有管理權限。</div>`;
   return `${pageHead('系統設定', '設定只會保存在本機模擬環境。')}
@@ -314,7 +374,9 @@ function fitTextareas() {
 function render() {
   clearTimeout(deadlineTimer);
   const [page, id] = readRoute().split('/');
-  const active = page === 'meeting' ? 'meetings' : page;
+  const active = page === 'meeting' ? 'meetings' : page === 'print' ? 'history' : page;
+  document.body.classList.toggle('print-mode', page === 'print');
+  document.title = '智慧會議｜Smart Meeting';
   navigation.innerHTML = navigationHtml(active);
   breadcrumb.textContent = active === 'meetings' ? '會議空間 / 主管會議' : `主管會議空間 / ${sections.find(([name]) => name === active)?.[2] ?? '我的首頁'}`;
   actorPicker.innerHTML = workspace.members.filter(({ active }) => active).map(({ id, name, admin }) => `<option value="${h(id)}">${h(name)}${admin ? ' · 管理者' : ''}</option>`).join('');
@@ -330,6 +392,7 @@ function render() {
     case 'meetings': content.innerHTML = renderMeetings(); break;
     case 'tracking': content.innerHTML = renderTracking(id); break;
     case 'history': content.innerHTML = renderHistory(); break;
+    case 'print': void renderPrint(id); break;
     case 'settings': content.innerHTML = renderSettings(); break;
     default: content.innerHTML = renderHome();
   }
@@ -570,6 +633,8 @@ content.addEventListener('click', async (event) => {
   if (!trigger || busy) return;
   const action = trigger.dataset.action;
   if (action === 'new-meeting') newMeeting();
+  else if (action === 'download-word') await downloadWord(trigger);
+  else if (action === 'print-page') window.print();
   else if (action === 'update-task') updateTask(trigger.dataset.task);
   else if (action === 'new-member') newMember();
   else if (action === 'toggle-member') {

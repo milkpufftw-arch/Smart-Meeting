@@ -58,6 +58,36 @@ function findMeeting(workspace, id) {
   return meeting;
 }
 
+export function finalizedRecord(workspace, actorId, meetingId) {
+  getActor(workspace, actorId);
+  const meeting = findMeeting(workspace, meetingId);
+  ensure(meeting.phase === 'final' && meeting.final, '會議定稿後才能輸出。', 409);
+  const { final } = meeting;
+  const review = meeting.reviews.find(({ number }) => number === final.reviewNumber);
+  ensure(review && review.roster.length === final.outcomes.length
+    && final.outcomes.every((outcome) => ['confirmed', 'expired'].includes(outcome)), '找不到完整的定稿版本。', 409);
+  const { document } = review;
+  const name = (id) => final.names?.[id] ?? workspace.members.find((member) => member.id === id)?.name ?? '未知成員';
+  const approvals = review.roster.map((reviewer, index) => [reviewer.name, final.outcomes[index] === 'confirmed' ? '已確認' : '逾期視為同意']);
+  const tracking = document.proposals.map(({ id, title, ownerIds, due }) => {
+    const taskId = workspace.tasks.find((task) => task.meetingId === meeting.id && task.reviewNumber === review.number && task.proposalId === id)?.id;
+    return [taskId ?? '—', title, ownerIds.map(name).join('、') || '負責人待定', due || '無期限'];
+  });
+  return {
+    title: document.title,
+    date: document.date,
+    version: review.number,
+    host: name(meeting.hostId),
+    recorder: name(meeting.recorderId),
+    finalizer: name(final.actorId),
+    at: final.at,
+    deadline: review.deadline,
+    blocks: document.blocks,
+    approvals,
+    tracking,
+  };
+}
+
 function requireParticipant(meeting, actor) {
   ensure(meeting.participantIds.includes(actor.id), '只有這場會議的與會者可以編輯。', 403);
 }
@@ -220,7 +250,9 @@ function applyMeetingAction(workspace, actor, input, now, at) {
       ensure(review.roster.every(({ id }) => activeMember(workspace, id)), '確認名單有成員已停用，請退回編輯並重新送審。', 409);
       const outcomes = reviewSummary(review, now);
       ensure(outcomes.every((status) => ['confirmed', 'expired'].includes(status)), '仍有待確認或修正意見，暫時無法定稿。', 409);
-      meeting.final = { reviewNumber: review.number, at, actorId: actor.id, outcomes };
+      const recordedIds = new Set([meeting.hostId, meeting.recorderId, actor.id, ...review.document.proposals.flatMap(({ ownerIds }) => ownerIds)]);
+      const names = Object.fromEntries(workspace.members.filter(({ id }) => recordedIds.has(id)).map(({ id, name }) => [id, name]));
+      meeting.final = { reviewNumber: review.number, at, actorId: actor.id, outcomes, names };
       meeting.phase = 'final';
       for (const proposal of review.document.proposals) {
         workspace.tasks.push({ ...proposal, proposalId: proposal.id, id: `TK-${String(workspace.nextTaskNumber++).padStart(3, '0')}`,

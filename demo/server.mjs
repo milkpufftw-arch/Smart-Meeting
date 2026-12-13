@@ -2,7 +2,8 @@ import { createServer } from 'node:http';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { applyWorkspaceAction, WorkspaceError, workspaceView } from './domain.mjs';
+import { applyWorkspaceAction, finalizedRecord, WorkspaceError, workspaceView } from './domain.mjs';
+import { meetingDocx } from './docx.mjs';
 import { sampleWorkspace } from './seed.mjs';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
@@ -37,18 +38,31 @@ function load() {
   }
 }
 
-function respond(response, status, type, body) {
+function respond(response, status, type, body, headers = {}) {
   response.writeHead(status, {
     'Content-Type': type,
     'X-Content-Type-Options': 'nosniff',
     'Cache-Control': 'no-store',
     'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'",
+    ...headers,
   });
   response.end(body);
 }
 
 function json(response, status, body) {
   respond(response, status, 'application/json; charset=utf-8', JSON.stringify(body));
+}
+
+function exportRecord(response, actor, meetingId, format) {
+  const record = finalizedRecord(load(), actor, meetingId);
+  if (!format) return json(response, 200, record);
+
+  const safeTitle = Array.from(record.title.replace(/[\x00-\x1f\x7f\\/:*?"<>|]/g, '-').toWellFormed()).slice(0, 64).join('');
+  const filename = encodeURIComponent(`${safeTitle}-第${record.version}版.docx`).replace(/[!'()*]/g,
+    (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`);
+  respond(response, 200, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', meetingDocx(record), {
+    'Content-Disposition': `attachment; filename="meeting-record.docx"; filename*=UTF-8''${filename}`,
+  });
 }
 
 async function parseRequest(request) {
@@ -73,6 +87,7 @@ const server = createServer(async (request, response) => {
   try {
     const path = new URL(request.url, 'http://localhost').pathname;
     const actor = request.headers['x-demo-actor'] || 'xiaoan';
+    const exportRoute = /^\/api\/meetings\/([a-z0-9-]{1,80})\/final(\.docx)?$/i.exec(path);
     if (request.method === 'GET' && files.has(path)) {
       const [file, mime] = files.get(path);
       respond(response, 200, mime, readFileSync(join(root, 'web', file)));
@@ -80,6 +95,8 @@ const server = createServer(async (request, response) => {
       respond(response, 204, 'image/x-icon', '');
     } else if (request.method === 'GET' && path === '/api/workspace') {
       json(response, 200, workspaceView(load(), actor));
+    } else if (request.method === 'GET' && exportRoute) {
+      exportRecord(response, actor, exportRoute[1], exportRoute[2]);
     } else if (request.method === 'POST' && path === '/api/action') {
       const input = await parseRequest(request);
       // This synchronous read, revision check, and replacement run together in one server process.
