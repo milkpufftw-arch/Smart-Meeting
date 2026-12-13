@@ -1,5 +1,31 @@
 # AGENTS.md｜Codex 專案執行規範
 
+## 永久 AI 開發、保存與交接規範
+
+適用所有帳號、環境及 AI 工具。原有資安和里程碑授權仍有效。專屬分支例行提交、推送與必要 PR 依本節執行，取代下方舊版逐次確認的相關規定。
+
+### 每次開工
+
+1. 依序讀取根目錄 AGENTS.md、README.md、PROJECT_STATUS.md，再按原規範讀開發計畫、需求、資安及相關文件。
+2. 確認 GitHub 儲存庫為 https://github.com/milkpufftw-arch/Smart-Meeting 。核對 origin（遮蔽憑證）、git status -sb、git log -5 --oneline 及 git fetch origin 後的遠端差異。
+3. 對照 CHANGELOG.md、現有進度及授權，檢查 git diff、git diff --cached 和未追蹤檔。從已驗證的交接提交延續，避免重複開發、覆蓋既有功能或混入他人修改。分歧先釐清，禁止強推。
+
+### 每階段結束
+
+1. 用 git status --short、git diff --name-status 盤點新增、修改及刪除。執行必要功能測試及回歸，記錄命令、環境、通過、失敗、受阻及未執行原因。純文件工作驗證內容、連結及復原。
+2. 每次更新 README.md 的使用及安裝說明、PROJECT_STATUS.md 的進度、已完成功能、待辦與已知問題，以及 CHANGELOG.md 的日期與變更影響。
+3. 逐檔暫存並檢查 git diff --cached、git diff --cached --check。禁止提交 API Key、密碼、個資、憑證或其他敏感資料。
+4. Commit 並 Push 至 GitHub 專屬分支。比對 git rev-parse HEAD 與 git ls-remote origin refs/heads/分支名稱 的完整 SHA，重新抓取核對重要檔案。必要時建立 Pull Request。未經本人確認不得合併至 main，禁止直接推送 main。
+5. 不得將 Codex 雲端工作目錄作為唯一儲存位置。Push 失敗須說明具體原因，環境允許時用 git archive 從經審查的提交提供排除敏感資料的完整專案 ZIP，驗證解壓及清單。恢復權限後重推並核對。未確認持久保存前不得宣告交付完成。
+
+### 固定回報
+
+逐項列出完成事項、修改檔案、功能測試結果、GitHub 儲存庫網址、分支名稱、完整 Commit ID、Push 及遠端驗證結果、Pull Request 連結（如有）、尚未完成事項、下一階段建議。
+
+---
+
+> 下方保留 v1.1 交付時的歷史內容。現況以本頁上方及根目錄 PROJECT_STATUS.md 為準。
+
 本文件適用整個智慧會議系統未來專案。版本：文件基線 v1.1（2026-12-12）。
 
 ## 1. 目前允許的工作
