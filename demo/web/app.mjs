@@ -50,6 +50,7 @@ const dateLabel = (value) => value.replaceAll('-', ' / ');
 const formattedDateTime = (value) => dateTime.format(new Date(value));
 const meetingUrl = (id) => `#meeting/${encodeURIComponent(id)}`;
 const reviewUrl = (id, number) => `#review/${encodeURIComponent(id)}/${number}`;
+const finalUrl = (id, number) => `#final/${encodeURIComponent(id)}/${number}`;
 const printUrl = (id) => `#print/${encodeURIComponent(id)}`;
 const finalApi = (id) => `/api/meetings/${encodeURIComponent(id)}/final`;
 
@@ -311,12 +312,20 @@ function meetingAside(meeting, doc) {
   </aside>`;
 }
 
-function renderReviewLink(meeting, version) {
+function finalDocumentActions(meeting) {
+  const { participant, officer } = meetsRole(meeting);
+  return `${participant && officer ? button('定稿通知', 'final-notification', 'class="secondary"') : ''}
+    <a class="secondary" href="${printUrl(meeting.id)}">列印／存成 PDF</a>
+    ${button('下載 Word', 'download-word', `class="primary" data-meeting="${h(meeting.id)}"`)}`;
+}
+
+function renderVersionLink(meeting, version, finalOnly) {
   const review = /^[1-9]\d{0,8}$/.test(version) ? meeting.reviews.find(({ number }) => number === Number(version)) : undefined;
   const back = `<a href="${meetingUrl(meeting.id)}" class="back-link">‹ 回會議紀錄</a>`;
+  const final = review && meeting.phase === 'final' && meeting.final?.reviewNumber === review.number ? meeting.final : null;
+  if (finalOnly && !final) return `${back}<p class="empty">找不到這個定稿版本。</p>`;
   if (!review) return `${back}<p class="empty">找不到這個送審版本。</p>`;
   loadMeetingDraft(meeting);
-  const final = meeting.final?.reviewNumber === review.number ? meeting.final : null;
   let message = '本版已停止收件。';
   if (final) message = '本版已正式定稿。';
   else if (isCurrentReview(meeting, review)) {
@@ -326,8 +335,10 @@ function renderReviewLink(meeting, version) {
     else message = '你可以閱讀本版。本版回覆由確認名單內的成員提交。';
   }
   const { document } = review;
-  return `${back}${pageHead(document.title, `第 ${review.number} 版 · ${message}`)}
-    <article class="document-panel"><div class="document-body">${blocksHtml(document.blocks)}${proposalsHtml(document, false)}</div>
+  const actions = finalOnly ? `<div class="actions">${finalDocumentActions(meeting)}</div>` : '';
+  const recordHeading = finalOnly ? `<div class="doc-heading"><h2>正式會議紀錄</h2><p class="muted">定稿時間 ${h(formattedDateTime(final.at))}（台北時間）</p></div>` : '';
+  return `${back}${pageHead(document.title, `第 ${review.number} 版 · ${message}`, actions)}
+    <article class="document-panel">${recordHeading}<div class="document-body">${blocksHtml(document.blocks)}${proposalsHtml(document, false)}</div>
     ${reviewPanel(meeting, review, final)}</article>`;
 }
 
@@ -351,7 +362,7 @@ function renderMeeting(meeting) {
       ? button('送審通知', 'review-notification', 'class="secondary"') : '',
     stage === 'review' && meeting.phase === 'review' && officer ? button('退回編輯', 'return-minutes', 'class="secondary"') : '',
     stage === 'review' && meeting.phase === 'review' && officer && review ? button('正式定稿', 'finalize', 'class="primary"') : '',
-    stage === 'review' && meeting.phase === 'final' ? `<a class="secondary" href="${printUrl(meeting.id)}">列印／存成 PDF</a>${button('下載 Word', 'download-word', `class="primary" data-meeting="${h(meeting.id)}"`)}` : '',
+    stage === 'review' && meeting.phase === 'final' && meeting.final && review ? finalDocumentActions(meeting) : '',
   ].join('');
   const steps = [['preparation', '會前準備'], ['minutes', '會議紀錄'], ['review', '確認定稿']];
   const stageIndex = steps.findIndex(([id]) => id === stage);
@@ -481,8 +492,8 @@ function render() {
   clearTimeout(deadlineTimer);
   if (!workspace) return;
   const [page, id, version] = readRoute().split('/');
-  const active = ['meeting', 'review'].includes(page) ? 'meetings' : page === 'print' ? 'history' : page;
-  const linkedSpace = ['meeting', 'review', 'print'].includes(page) ? workspace.meetings.find((meeting) => meeting.id === id)?.spaceId
+  const active = ['meeting', 'review'].includes(page) ? 'meetings' : ['print', 'final'].includes(page) ? 'history' : page;
+  const linkedSpace = ['meeting', 'review', 'final', 'print'].includes(page) ? workspace.meetings.find((meeting) => meeting.id === id)?.spaceId
     : page === 'tracking' && id ? workspace.tasks.find((task) => task.id === id)?.spaceId : undefined;
   selectSpace(linkedSpace || activeSpaceId);
   document.body.classList.toggle('print-mode', page === 'print');
@@ -500,11 +511,12 @@ function render() {
   }
   switch (page) {
     case 'meeting':
-    case 'review': {
+    case 'review':
+    case 'final': {
       const meeting = workspace.meetings.find((item) => item.id === id);
       if (!meeting) clearDraft();
       if (!meeting) content.innerHTML = '<p class="empty">找不到這場會議。<a href="#meetings">回會議空間</a></p>';
-      else content.innerHTML = page === 'review' ? renderReviewLink(meeting, version) : renderMeeting(meeting);
+      else content.innerHTML = page === 'meeting' ? renderMeeting(meeting) : renderVersionLink(meeting, version, page === 'final');
       break;
     }
     case 'meetings': content.innerHTML = renderMeetings(); break;
@@ -870,25 +882,41 @@ function notificationText(number, deadline, link = '送審後產生本版連結'
   ].join('\n');
 }
 
-async function openReviewNotification(trigger, meetingId, number) {
+function finalNotificationText(number, at, link) {
+  return [
+    `會議紀錄定稿通知｜第 ${number} 版`,
+    '',
+    `本版已於 ${formattedDateTime(at)}（台北時間）正式定稿。`,
+    '請登入後開啟正式紀錄連結。',
+    '',
+    '正式紀錄連結',
+    link,
+  ].join('\n');
+}
+
+async function openNotification(trigger, meetingId, number, kind) {
   const requested = readRoute();
   const requestingActor = actorId;
   const sameView = () => requested === readRoute() && requestingActor === actorId;
-  const endpoint = `/api/meetings/${encodeURIComponent(meetingId)}/reviews/${number}/notification`;
+  const final = kind === 'final';
+  const endpoint = `/api/meetings/${encodeURIComponent(meetingId)}/${kind}/${number}/notification`;
+  const linkLabel = final ? '正式紀錄連結' : '會議連結';
   trigger.disabled = true;
   try {
     const notice = await api(endpoint);
     if (!sameView() || busy || dialog.open) return;
-    const link = new URL(reviewUrl(meetingId, notice.number), `${location.origin}${location.pathname}`).href;
-    openDialog('送審通知', `<p>勾選這次要通知的成員，即可複製對象、通知文字或本版連結。</p>
+    const url = final ? finalUrl(meetingId, notice.number) : reviewUrl(meetingId, notice.number);
+    const link = new URL(url, `${location.origin}${location.pathname}`).href;
+    const message = final ? finalNotificationText(notice.number, notice.at, link) : notificationText(notice.number, notice.deadline, link);
+    openDialog(final ? '定稿通知' : '送審通知', `<p>勾選這次要通知的成員，即可複製對象、通知文字或本版連結。</p>
       <fieldset class="notification-recipients"><legend>通知對象</legend><div data-notice-recipients></div></fieldset>
       <label class="notification-field">收件地址<input name="recipients" readonly></label>
-      <label class="notification-field">通知文字<textarea name="message" rows="7" readonly>${h(notificationText(notice.number, notice.deadline, link))}</textarea></label>
-      <label class="notification-field">會議連結<input name="link" readonly value="${h(link)}"></label>
+      <label class="notification-field">通知文字<textarea name="message" rows="7" readonly>${h(message)}</textarea></label>
+      <label class="notification-field">${linkLabel}<input name="link" readonly value="${h(link)}"></label>
       <div class="actions notification-actions">
         <button type="button" class="secondary" data-copy="recipients">複製通知對象</button>
-        <button type="button" class="primary" data-copy="message">複製通知文字</button>
-        <button type="button" class="secondary" data-copy="link">複製會議連結</button>
+        <button type="button" class="primary" data-copy="message">${final ? '複製定稿通知' : '複製通知文字'}</button>
+        <button type="button" class="secondary" data-copy="link">複製${linkLabel}</button>
       </div><p class="notification-status" role="status" aria-live="polite"></p>`);
     const form = dialog.querySelector('form');
     const list = form.querySelector('[data-notice-recipients]');
@@ -908,7 +936,7 @@ async function openReviewNotification(trigger, meetingId, number) {
       form.elements.recipients.value = recipients.filter(({ id }) => selected.has(id)).map(({ email }) => email).join(', ');
       buttons.forEach((control) => { control.disabled = copying || unavailable || (control.dataset.copy !== 'link' && !selected.size); });
     }
-    renderRecipients(new Set(recipients.map(({ id }) => id)));
+    renderRecipients(new Set(notice.defaultRecipientIds ?? recipients.map(({ id }) => id)));
     syncCopyFields();
     list.addEventListener('change', syncCopyFields);
     form.addEventListener('click', async (event) => {
@@ -986,7 +1014,8 @@ async function meetingAction(action, trigger) {
       }
       break;
     case 'submit-review': await submitReview(meeting); break;
-    case 'review-notification': await openReviewNotification(trigger, meetingId, reviewNumber); break;
+    case 'review-notification': await openNotification(trigger, meetingId, reviewNumber, 'reviews'); break;
+    case 'final-notification': await openNotification(trigger, meetingId, meeting.final.reviewNumber, 'final'); break;
     case 'confirm-review':
       if (await act('respond', { meetingId, reviewNumber, decision: 'confirmed' })) { render(); say('已確認本版。'); }
       break;
@@ -1003,9 +1032,9 @@ async function meetingAction(action, trigger) {
       });
       break;
     case 'finalize':
-      openDialog('正式定稿', '<p>定稿後會鎖定本版內容，並將待定稿事項加入追蹤清單。</p>', '確認定稿', async () => {
+      openDialog('正式定稿', '<p>定稿後會鎖定本版內容、建立追蹤事項，並提供定稿通知。</p>', '確認定稿', async () => {
         if (!await act('finalize', { meetingId, reviewNumber })) return false;
-        render(); say('已定稿，追蹤事項已更新。'); return true;
+        render(); say('已定稿，追蹤事項已更新。可開啟「定稿通知」複製文字與連結。'); return true;
       });
       break;
     case 'show-review': {

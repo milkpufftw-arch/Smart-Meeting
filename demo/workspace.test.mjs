@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { inflateRawSync } from 'node:zlib';
 import { test } from 'node:test';
-import { applyWorkspaceAction, finalizedRecord, meetingBlockHistory, reviewNotification, workspaceView } from './domain.mjs';
+import { applyWorkspaceAction, finalizedRecord, finalNotification, meetingBlockHistory, reviewNotification, workspaceView } from './domain.mjs';
 import { meetingDocx } from './docx.mjs';
 import { sampleWorkspace, supervisorSpaceId } from './seed.mjs';
 
@@ -39,6 +39,33 @@ test('send-for-review notice reads the frozen deadline and only current eligible
   assert.equal(notice(resubmitted, 2).deadline, new Date(newDeadline).toISOString());
   assert.deepEqual(notice(resubmitted, 2).recipients.map(({ id }) => id), ['yiting']);
   assert.throws(() => run(resubmitted, 'respond', { reviewNumber: 1, decision: 'confirmed' }, 'yiting'), /已停止收件/);
+});
+
+test('final notice requires a committed version and either officer, with current space members as targets', () => {
+  const ready = submit(run(sampleWorkspace(), 'startMeeting'));
+  const notice = (state, actor = 'xiaoan', version = 1) => finalNotification(state, actor, meetingId, version);
+  assert.throws(() => notice(ready), /正式定稿後才能準備通知/);
+  const at = Date.parse(deadline);
+  let state = run(ready, 'finalize', { reviewNumber: 1 }, 'yucheng', at);
+  state = run(state, 'saveMember', { name: '後來加入的讀者', email: 'later-reader@example.test' });
+  const reader = state.members.at(-1);
+  state = run(state, 'saveSpaceMember', { email: reader.email });
+  const expected = {
+    number: 1, at: new Date(at).toISOString(), defaultRecipientIds: ['xiaoan', 'yucheng', 'yiting'],
+    recipients: state.members.map(({ id, name, email }) => ({ id, name, email })),
+  };
+  assert.deepEqual(notice(state), expected);
+  assert.deepEqual(notice(state, 'yucheng'), expected);
+  assert.throws(() => notice(state, 'yiting'), /由主持人或紀錄者執行/);
+  assert.throws(() => notice(state, 'xiaoan', 2), /找不到這個定稿版本/);
+  assert.equal(finalizedRecord(state, reader.id, meetingId).version, notice(state).number);
+
+  state = run(state, 'saveSpaceMember', { memberId: 'yiting' });
+  state = run(state, 'saveMember', { memberId: reader.id, active: false });
+  assert.deepEqual(notice(state).recipients.map(({ id }) => id), ['xiaoan', 'yucheng']);
+  assert.deepEqual(notice(state).defaultRecipientIds, ['xiaoan', 'yucheng']);
+  assert.throws(() => finalizedRecord(state, 'yiting', meetingId), /找不到這場會議/);
+  assert.deepEqual(state.meetings[0].reviews[0].roster.map(({ id }) => id), ['xiaoan', 'yucheng']);
 });
 
 test('the preparation snapshot and rectangular cell text survive editing and resubmission', () => {

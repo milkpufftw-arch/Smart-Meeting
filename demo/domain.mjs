@@ -85,14 +85,20 @@ function findMeeting(workspace, actor, id) {
   return meeting;
 }
 
-export function finalizedRecord(workspace, actorId, meetingId) {
-  const actor = getActor(workspace, actorId);
-  const meeting = findMeeting(workspace, actor, meetingId);
-  ensure(meeting.phase === 'final' && meeting.final, '會議定稿後才能輸出。', 409);
+function finalizedReview(meeting, message = '會議定稿後才能輸出。') {
+  ensure(meeting.phase === 'final' && meeting.final, message, 409);
   const { final } = meeting;
   const review = meeting.reviews.find(({ number }) => number === final.reviewNumber);
   ensure(review && review.roster.length === final.outcomes.length
     && final.outcomes.every((outcome) => ['confirmed', 'expired'].includes(outcome)), '找不到完整的定稿版本。', 409);
+  return review;
+}
+
+export function finalizedRecord(workspace, actorId, meetingId) {
+  const actor = getActor(workspace, actorId);
+  const meeting = findMeeting(workspace, actor, meetingId);
+  const review = finalizedReview(meeting);
+  const { final } = meeting;
   const { document } = review;
   const name = (id) => final.names?.[id] ?? workspace.members.find((member) => member.id === id)?.name ?? '未知成員';
   const approvals = review.roster.map((reviewer, index) => [reviewer.name, final.outcomes[index] === 'confirmed' ? '已確認' : '逾期視為同意']);
@@ -125,6 +131,15 @@ function requireOfficer(meeting, actor) {
   ensure([meeting.hostId, meeting.recorderId].includes(actor.id), '這項操作由主持人或紀錄者執行。', 403);
 }
 
+function notificationRecipients(workspace, space, candidates) {
+  const recipients = candidates.flatMap(({ id, name }) => {
+    const member = activeMember(workspace, id);
+    return member && space.memberIds.includes(id) ? [{ id, name: name ?? member.name, email: member.email }] : [];
+  });
+  ensure(recipients.length, '本版已無具資格的通知對象。', 409);
+  return recipients;
+}
+
 export function reviewNotification(workspace, actorId, meetingId, reviewNumber, now = Date.now()) {
   const actor = getActor(workspace, actorId);
   const meeting = findMeeting(workspace, actor, meetingId);
@@ -133,12 +148,20 @@ export function reviewNotification(workspace, actorId, meetingId, reviewNumber, 
   ensure(meeting.phase === 'review' && review?.number === reviewNumber && !review.returnedAt, '這個送審版本已停止收件。', 409);
   ensure(now < Date.parse(review.deadline), '本版回覆期限已到。', 409);
   const space = findSpace(workspace, actor, meeting.spaceId);
-  const recipients = review.roster.flatMap(({ id, name }) => {
-    const member = activeMember(workspace, id);
-    return member && space.memberIds.includes(id) && meeting.participantIds.includes(id) ? [{ id, name, email: member.email }] : [];
-  });
-  ensure(recipients.length, '本版已無具資格的通知對象。', 409);
+  const recipients = notificationRecipients(workspace, space, review.roster.filter(({ id }) => meeting.participantIds.includes(id)));
   return { number: review.number, deadline: review.deadline, recipients };
+}
+
+export function finalNotification(workspace, actorId, meetingId, version) {
+  const actor = getActor(workspace, actorId);
+  const meeting = findMeeting(workspace, actor, meetingId);
+  requireOfficer(meeting, actor);
+  const review = finalizedReview(meeting, '會議正式定稿後才能準備通知。');
+  ensure(review.number === version, '找不到這個定稿版本。', 404);
+  const space = findSpace(workspace, actor, meeting.spaceId);
+  const recipients = notificationRecipients(workspace, space, space.memberIds.map((id) => ({ id })));
+  const defaultRecipientIds = recipients.filter(({ id }) => meeting.participantIds.includes(id)).map(({ id }) => id);
+  return { number: review.number, at: meeting.final.at, recipients, defaultRecipientIds };
 }
 
 function list(value, max) {

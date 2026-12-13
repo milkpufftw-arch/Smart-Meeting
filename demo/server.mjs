@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { applyWorkspaceAction, finalizedRecord, maxDocumentBytes, meetingBlockHistory, reviewNotification, WorkspaceError, workspaceView } from './domain.mjs';
+import { applyWorkspaceAction, finalizedRecord, finalNotification, maxDocumentBytes, meetingBlockHistory, reviewNotification, WorkspaceError, workspaceView } from './domain.mjs';
 import { meetingDocx } from './docx.mjs';
 import { addMeetingSpaces, sampleWorkspace } from './seed.mjs';
 
@@ -138,7 +138,7 @@ const server = createServer(async (request, response) => {
     const path = new URL(request.url, 'http://localhost').pathname;
     const exportRoute = /^\/api\/meetings\/([a-z0-9-]{1,80})\/final(\.docx)?$/i.exec(path);
     const historyRoute = /^\/api\/meetings\/([a-z0-9-]{1,80})\/blocks\/([a-z0-9-]{1,80})\/history$/i.exec(path);
-    const notificationRoute = /^\/api\/meetings\/([a-z0-9-]{1,80})\/reviews\/([1-9]\d{0,8})\/notification$/i.exec(path);
+    const notificationRoute = /^\/api\/meetings\/([a-z0-9-]{1,80})\/(reviews|final)\/([1-9]\d{0,8})\/notification$/i.exec(path);
     if (request.method === 'GET' && files.has(path)) {
       const [file, mime] = files.get(path);
       respond(response, 200, mime, readFileSync(join(root, 'web', file)));
@@ -167,7 +167,9 @@ const server = createServer(async (request, response) => {
       json(response, 200, meetingBlockHistory(workspace, sessionActor(request, workspace), historyRoute[1], historyRoute[2]));
     } else if (request.method === 'GET' && notificationRoute) {
       const workspace = load();
-      json(response, 200, reviewNotification(workspace, sessionActor(request, workspace), notificationRoute[1], Number(notificationRoute[2])));
+      const [, meetingId, kind, version] = notificationRoute;
+      const readNotification = kind.toLowerCase() === 'final' ? finalNotification : reviewNotification;
+      json(response, 200, readNotification(workspace, sessionActor(request, workspace), meetingId, Number(version)));
     } else if (request.method === 'POST' && path === '/api/action') {
       const input = await parseRequest(request);
       // This synchronous read, revision check, and replacement run together in one server process.
