@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { inflateRawSync } from 'node:zlib';
 import { test } from 'node:test';
-import { applyWorkspaceAction, finalizedRecord, meetingBlockHistory, workspaceView } from './domain.mjs';
+import { applyWorkspaceAction, finalizedRecord, meetingBlockHistory, reviewNotification, workspaceView } from './domain.mjs';
 import { meetingDocx } from './docx.mjs';
 import { sampleWorkspace, supervisorSpaceId } from './seed.mjs';
 
@@ -16,6 +16,30 @@ function run(state, action, data, actor = 'xiaoan', time = now) {
 function submit(state) {
   return run(state, 'submitReview', { reviewerIds: ['xiaoan', 'yucheng'], deadline });
 }
+
+test('send-for-review notice reads the frozen deadline and only current eligible recipients', () => {
+  const initial = run(sampleWorkspace(), 'startMeeting');
+  assert.throws(() => reviewNotification(initial, 'xiaoan', meetingId, 1, now), /已停止收件/);
+  const ready = submit(initial);
+  const notice = (state, version, time = now) => reviewNotification(state, 'xiaoan', meetingId, version, time);
+  assert.deepEqual(notice(ready, 1), { number: 1, deadline: new Date(deadline).toISOString(), recipients: [
+    { id: 'xiaoan', name: '陳小安', email: 'xiaoan@example.test' },
+    { id: 'yucheng', name: '林宇承', email: 'yucheng@example.test' },
+  ] });
+  assert.throws(() => reviewNotification(ready, 'yucheng', meetingId, 1, now), /只有紀錄者/);
+  assert.throws(() => notice(ready, 1, Date.parse(deadline)), /回覆期限已到/);
+
+  const revoked = run(ready, 'saveSpaceMember', { memberId: 'yucheng' });
+  assert.deepEqual(notice(revoked, 1).recipients.map(({ id }) => id), ['xiaoan']);
+  assert.equal(revoked.meetings[0].reviews[0].roster.length, 2);
+  const returned = run(revoked, 'returnToMinutes');
+  const newDeadline = '2026-12-18T05:00:00.000Z';
+  const resubmitted = run(returned, 'submitReview', { reviewerIds: ['yiting'], deadline: newDeadline });
+  assert.throws(() => notice(resubmitted, 1), /已停止收件/);
+  assert.equal(notice(resubmitted, 2).deadline, new Date(newDeadline).toISOString());
+  assert.deepEqual(notice(resubmitted, 2).recipients.map(({ id }) => id), ['yiting']);
+  assert.throws(() => run(resubmitted, 'respond', { reviewNumber: 1, decision: 'confirmed' }, 'yiting'), /已停止收件/);
+});
 
 test('the preparation snapshot and rectangular cell text survive editing and resubmission', () => {
   const original = sampleWorkspace();

@@ -222,6 +222,14 @@ fieldset { border: 1px solid var(--line); border-radius: 7px; margin: 10px 0; }
 #notice.error { background: #7e3636; }
 body:has(dialog[open]) #notice.notice { display: none; }
 dialog .modal-error { color: #8b3030; margin-top: 10px; font-size: .85rem; }
+.notification-recipients .choice { align-items: start; padding-block: .25rem; }
+.notification-recipients .choice input { margin-top: .3rem; }
+.notification-recipients span { min-width: 0; overflow-wrap: anywhere; }
+.notification-field :is(input, textarea) { background: #f6f9fb; }
+.notification-field textarea { resize: vertical; }
+.notification-actions { margin-top: .75rem; }
+.notification-status { margin-top: .5rem; color: var(--teal-dark); font-size: .85rem; }
+.notification-status:empty { display: none; }
 .block-history-preview { margin-top: 12px; padding: 10px; background: #f6f9fb; border: 1px solid var(--line); border-radius: 7px; }
 .block-history-preview .document-block { min-height: 1rem; overflow-wrap: anywhere; }
 .draft-message { margin: 10px 16px; padding: 10px 12px; border: 1px solid #d4e1e8; border-radius: 7px; background: #f2f7fa; }

@@ -50,6 +50,7 @@ test('demo sessions scope every meeting surface by current space membership', { 
   assert.deepEqual(participantIds, ['xiaoan', 'yiting']);
   const history = `/api/meetings/${meetingId}/blocks/${document.blocks[0].id}/history`;
   const finalDoc = `/api/meetings/${meetingId}/final.docx`;
+  const notice = `/api/meetings/${meetingId}/reviews/1/notification`;
   assert.equal((await b.send(history)).status, 404);
   assert.equal((await b.send(finalDoc)).status, 404);
   await b.action('startMeeting', { meetingId }, 404);
@@ -62,8 +63,15 @@ test('demo sessions scope every meeting surface by current space membership', { 
   await a.action('saveDocument', { meetingId, document });
   await a.action('startMeeting', { meetingId });
   await a.action('submitReview', { meetingId, reviewerIds: ['xiaoan'], deadline: new Date(Date.now() + 3600000).toISOString() });
+  assert.equal((await guest.send(notice)).status, 401);
+  assert.equal((await b.send(notice)).status, 404);
+  assert.equal((await c.send(notice)).status, 403);
+  const available = await a.send(notice);
+  assert.equal(available.status, 200);
+  assert.deepEqual((await available.json()).recipients.map(({ id }) => id), ['xiaoan']);
   await a.action('respond', { meetingId, reviewNumber: 1, decision: 'confirmed' });
   const finalized = await a.action('finalize', { meetingId, reviewNumber: 1 });
+  assert.equal((await a.send(notice)).status, 409);
   const task = finalized.tasks.find((item) => item.meetingId === meetingId);
   assert.equal(task.spaceId, regional);
   assert.equal((await c.send(history)).status, 200);

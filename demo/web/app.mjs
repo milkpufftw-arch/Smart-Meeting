@@ -49,6 +49,7 @@ const button = (label, action, options = '') => `<button type="button" ${options
 const dateLabel = (value) => value.replaceAll('-', ' / ');
 const formattedDateTime = (value) => dateTime.format(new Date(value));
 const meetingUrl = (id) => `#meeting/${encodeURIComponent(id)}`;
+const reviewUrl = (id, number) => `#review/${encodeURIComponent(id)}/${number}`;
 const printUrl = (id) => `#print/${encodeURIComponent(id)}`;
 const finalApi = (id) => `/api/meetings/${encodeURIComponent(id)}/final`;
 
@@ -268,14 +269,23 @@ function getReviewRows(review, final = null) {
   });
 }
 
+function isCurrentReview(meeting, review) {
+  return review && meeting.phase === 'review' && !review.returnedAt && meeting.reviews.at(-1)?.number === review.number;
+}
+
+function renderAtDeadline(review) {
+  const wait = Date.parse(review.deadline) - Date.now();
+  if (wait > 0) deadlineTimer = setTimeout(render, Math.min(wait + 10, 2147483647));
+}
+
 function reviewPanel(meeting, review, final) {
   if (!review) return '<div class="empty">會議紀錄送審後，確認名單與回覆會顯示在這裡。</div>';
   const rows = getReviewRows(review, final);
-  const canRespond = !final && meeting.phase === 'review' && review.roster.some(({ id }) => id === actorId) && Date.now() < Date.parse(review.deadline);
+  const canRespond = !final && isCurrentReview(meeting, review) && review.roster.some(({ id }) => id === actorId) && Date.now() < Date.parse(review.deadline);
   return `<section class="review-panel"><div class="section-head"><h2>${final ? '定稿確認紀錄' : '本版確認名單'}</h2><span class="pill pill-review">第 ${review.number} 版${review.returnedAt ? ' · 已退回' : ''}</span></div>
     <p class="muted">確認截止 ${h(formattedDateTime(review.deadline))}（台北時間）</p>
     <ul class="review-list">${rows.map(({ name, status, response }) => `<li><span>${h(name)}</span><span class="review-state ${status}">${reviewStates[status]}</span>${response?.note ? `<p>${h(response.note)}</p>` : ''}</li>`).join('')}</ul>
-    ${canRespond ? `<div class="actions">${button('確認本版', 'confirm-review', 'class="primary"')}${button('提出修正', 'request-correction', 'class="secondary"')}</div>` : ''}
+    ${canRespond ? `<div class="actions">${button('確認本版', 'confirm-review', `class="primary" data-review="${review.number}"`)}${button('提出修正', 'request-correction', `class="secondary" data-review="${review.number}"`)}</div>` : ''}
     </section>`;
 }
 
@@ -301,6 +311,26 @@ function meetingAside(meeting, doc) {
   </aside>`;
 }
 
+function renderReviewLink(meeting, version) {
+  const review = /^[1-9]\d{0,8}$/.test(version) ? meeting.reviews.find(({ number }) => number === Number(version)) : undefined;
+  const back = `<a href="${meetingUrl(meeting.id)}" class="back-link">‹ 回會議紀錄</a>`;
+  if (!review) return `${back}<p class="empty">找不到這個送審版本。</p>`;
+  loadMeetingDraft(meeting);
+  const final = meeting.final?.reviewNumber === review.number ? meeting.final : null;
+  let message = '本版已停止收件。';
+  if (final) message = '本版已正式定稿。';
+  else if (isCurrentReview(meeting, review)) {
+    renderAtDeadline(review);
+    if (Date.now() >= Date.parse(review.deadline)) message = '本版回覆期限已到，待主持人或紀錄者定稿。';
+    else if (review.roster.some(({ id }) => id === actorId)) message = '請在截止前確認本版或提出修正。';
+    else message = '你可以閱讀本版。本版回覆由確認名單內的成員提交。';
+  }
+  const { document } = review;
+  return `${back}${pageHead(document.title, `第 ${review.number} 版 · ${message}`)}
+    <article class="document-panel"><div class="document-body">${blocksHtml(document.blocks)}${proposalsHtml(document, false)}</div>
+    ${reviewPanel(meeting, review, final)}</article>`;
+}
+
 function renderMeeting(meeting) {
   if (selectedMeeting !== meeting.id) {
     clearDraft();
@@ -309,10 +339,7 @@ function renderMeeting(meeting) {
   const { participant, recorder, officer } = meetsRole(meeting);
   const currentReview = meeting.final ? meeting.reviews.find(({ number }) => number === meeting.final.reviewNumber) : meeting.reviews.at(-1);
   const review = stage === 'review' ? currentReview : null;
-  if (review && meeting.phase === 'review') {
-    const wait = Date.parse(review.deadline) - Date.now();
-    if (wait > 0) deadlineTimer = setTimeout(render, Math.min(wait + 10, 2147483647));
-  }
+  if (isCurrentReview(meeting, review)) renderAtDeadline(review);
   const doc = review?.document ?? (stage === 'preparation' && meeting.preparation ? meeting.preparation : documentDraft);
   const editable = participant && stage === meeting.phase && ['preparation', 'minutes'].includes(stage);
   const actions = [
@@ -320,6 +347,8 @@ function renderMeeting(meeting) {
     editable ? button('儲存', 'save-meeting', 'class="secondary"') : '',
     stage === 'preparation' && meeting.phase === 'preparation' && officer ? button('開始會議', 'start-meeting', 'class="primary"') : '',
     stage === 'minutes' && meeting.phase === 'minutes' && recorder ? button('送審確認', 'submit-review', 'class="primary"') : '',
+    recorder && isCurrentReview(meeting, review) && Date.now() < Date.parse(review.deadline)
+      ? button('送審通知', 'review-notification', 'class="secondary"') : '',
     stage === 'review' && meeting.phase === 'review' && officer ? button('退回編輯', 'return-minutes', 'class="secondary"') : '',
     stage === 'review' && meeting.phase === 'review' && officer && review ? button('正式定稿', 'finalize', 'class="primary"') : '',
     stage === 'review' && meeting.phase === 'final' ? `<a class="secondary" href="${printUrl(meeting.id)}">列印／存成 PDF</a>${button('下載 Word', 'download-word', `class="primary" data-meeting="${h(meeting.id)}"`)}` : '',
@@ -451,9 +480,9 @@ function fitTextareas() {
 function render() {
   clearTimeout(deadlineTimer);
   if (!workspace) return;
-  const [page, id] = readRoute().split('/');
-  const active = page === 'meeting' ? 'meetings' : page === 'print' ? 'history' : page;
-  const linkedSpace = ['meeting', 'print'].includes(page) ? workspace.meetings.find((meeting) => meeting.id === id)?.spaceId
+  const [page, id, version] = readRoute().split('/');
+  const active = ['meeting', 'review'].includes(page) ? 'meetings' : page === 'print' ? 'history' : page;
+  const linkedSpace = ['meeting', 'review', 'print'].includes(page) ? workspace.meetings.find((meeting) => meeting.id === id)?.spaceId
     : page === 'tracking' && id ? workspace.tasks.find((task) => task.id === id)?.spaceId : undefined;
   selectSpace(linkedSpace || activeSpaceId);
   document.body.classList.toggle('print-mode', page === 'print');
@@ -470,10 +499,12 @@ function render() {
     return;
   }
   switch (page) {
-    case 'meeting': {
+    case 'meeting':
+    case 'review': {
       const meeting = workspace.meetings.find((item) => item.id === id);
       if (!meeting) clearDraft();
-      content.innerHTML = meeting ? renderMeeting(meeting) : '<p class="empty">找不到這場會議。<a href="#meetings">回會議空間</a></p>';
+      if (!meeting) content.innerHTML = '<p class="empty">找不到這場會議。<a href="#meetings">回會議空間</a></p>';
+      else content.innerHTML = page === 'review' ? renderReviewLink(meeting, version) : renderMeeting(meeting);
       break;
     }
     case 'meetings': content.innerHTML = renderMeetings(); break;
@@ -807,13 +838,128 @@ function changeSpaceMember(memberId) {
 async function submitReview(meeting) {
   if (!await saveDraft()) return;
   render();
+  const current = workspace.meetings.find(({ id }) => id === meeting.id);
+  const number = current.reviews.length + 1;
   const due = choiceDate(new Date(Date.now() + currentSpace().reviewHours * 3600000));
   openDialog('送出本版確認', `<p>送出後會保留本版文件、確認名單和截止時間。</p>
     <label>確認截止（台北時間）<input type="datetime-local" name="deadline" value="${due}" required></label>
-    <fieldset><legend>確認名單</legend>${actorOptions(meeting.participantIds, meeting.participantIds)}</fieldset>`, '送審', async (data) => {
-    if (!await act('submitReview', { meetingId: meeting.id, deadline: `${data.get('deadline')}:00+08:00`, reviewerIds: data.getAll('member') })) return false;
-    stage = 'review'; render(); say('本版已送審。'); return true;
+    <fieldset><legend>確認名單</legend>${actorOptions(current.participantIds, current.participantIds)}</fieldset>
+    <label class="notification-field">通知預覽<textarea name="preview" rows="6" readonly></textarea></label>`, '送審', async (data) => {
+    if (!await act('submitReview', { meetingId: current.id, deadline: `${data.get('deadline')}:00+08:00`, reviewerIds: data.getAll('member') })) return false;
+    stage = 'review'; render(); say('本版已送審。可開啟「送審通知」複製文字與連結。'); return true;
   });
+  const deadlineInput = dialog.querySelector('input[name="deadline"]');
+  const preview = dialog.querySelector('textarea[name="preview"]');
+  const update = () => {
+    const value = Date.parse(`${deadlineInput.value}:00+08:00`);
+    preview.value = Number.isFinite(value) ? notificationText(number, value) : '請設定回覆期限。';
+  };
+  deadlineInput.addEventListener('input', update);
+  update();
+}
+
+function notificationText(number, deadline, link = '送審後產生本版連結') {
+  return [
+    `會議紀錄確認通知｜第 ${number} 版`,
+    '',
+    `請於 ${formattedDateTime(deadline)}（台北時間）前開啟連結，確認本版或提出修正意見。`,
+    '逾期未回覆視為同意。確認完成且修正意見處理完畢後，由主持人或紀錄者手動定稿。',
+    '',
+    '會議連結',
+    link,
+  ].join('\n');
+}
+
+async function openReviewNotification(trigger, meetingId, number) {
+  const requested = readRoute();
+  const requestingActor = actorId;
+  const sameView = () => requested === readRoute() && requestingActor === actorId;
+  const endpoint = `/api/meetings/${encodeURIComponent(meetingId)}/reviews/${number}/notification`;
+  trigger.disabled = true;
+  try {
+    const notice = await api(endpoint);
+    if (!sameView() || busy || dialog.open) return;
+    const link = new URL(reviewUrl(meetingId, notice.number), `${location.origin}${location.pathname}`).href;
+    openDialog('送審通知', `<p>勾選這次要通知的成員，即可複製對象、通知文字或本版連結。</p>
+      <fieldset class="notification-recipients"><legend>通知對象</legend><div data-notice-recipients></div></fieldset>
+      <label class="notification-field">收件地址<input name="recipients" readonly></label>
+      <label class="notification-field">通知文字<textarea name="message" rows="7" readonly>${h(notificationText(notice.number, notice.deadline, link))}</textarea></label>
+      <label class="notification-field">會議連結<input name="link" readonly value="${h(link)}"></label>
+      <div class="actions notification-actions">
+        <button type="button" class="secondary" data-copy="recipients">複製通知對象</button>
+        <button type="button" class="primary" data-copy="message">複製通知文字</button>
+        <button type="button" class="secondary" data-copy="link">複製會議連結</button>
+      </div><p class="notification-status" role="status" aria-live="polite"></p>`);
+    const form = dialog.querySelector('form');
+    const list = form.querySelector('[data-notice-recipients]');
+    const feedback = form.querySelector('.notification-status');
+    const problem = form.querySelector('.modal-error');
+    const buttons = [...form.querySelectorAll('[data-copy]')];
+    const checked = () => new Set(Array.from(list.querySelectorAll('input:checked'), ({ value }) => value));
+    let recipients = notice.recipients;
+    let copying = false;
+    let unavailable = false;
+    function renderRecipients(selection) {
+      list.innerHTML = recipients.map(({ id, name, email }) => `<label class="choice"><input type="checkbox" value="${h(id)}" ${selection.has(id) ? 'checked' : ''}>
+        <span>${h(name)} <small>${h(email)}</small></span></label>`).join('');
+    }
+    function syncCopyFields() {
+      const selected = checked();
+      form.elements.recipients.value = recipients.filter(({ id }) => selected.has(id)).map(({ email }) => email).join(', ');
+      buttons.forEach((control) => { control.disabled = copying || unavailable || (control.dataset.copy !== 'link' && !selected.size); });
+    }
+    renderRecipients(new Set(recipients.map(({ id }) => id)));
+    syncCopyFields();
+    list.addEventListener('change', syncCopyFields);
+    form.addEventListener('click', async (event) => {
+      const control = event.target.closest('[data-copy]');
+      if (!control || copying || unavailable) return;
+      copying = true;
+      feedback.textContent = problem.textContent = '';
+      syncCopyFields();
+      try {
+        const latest = await api(endpoint);
+        if (!sameView() || !dialog.open || !form.isConnected) return;
+        const selection = checked();
+        const changed = recipients.length !== latest.recipients.length || recipients.some((person, index) => person.id !== latest.recipients[index].id);
+        recipients = latest.recipients;
+        if (changed) renderRecipients(selection);
+        if ([...selection].some((id) => !recipients.some((person) => person.id === id))) {
+          problem.textContent = '通知資格已變更，請核對對象後再複製。';
+          return;
+        }
+        syncCopyFields();
+        const field = form.elements.namedItem(control.dataset.copy);
+        if (!field.value) return;
+        try {
+          await navigator.clipboard.writeText(field.value);
+          feedback.textContent = `已${control.textContent}。`;
+        } catch {
+          field.focus();
+          field.select();
+          feedback.textContent = '已選取內容，請使用瀏覽器的複製功能。';
+        }
+      } catch (error) {
+        if (sameView() && dialog.open && form.isConnected) {
+          unavailable = [403, 404, 409].includes(error.status);
+          if (unavailable) {
+            recipients = [];
+            renderRecipients(new Set());
+            form.elements.message.value = '';
+            form.elements.link.value = '';
+          }
+          problem.textContent = error.message;
+        }
+      } finally {
+        copying = false;
+        syncCopyFields();
+      }
+    });
+  } catch (error) {
+    if (sameView()) say(error.message, 'error');
+  } finally {
+    trigger.disabled = false;
+  }
 }
 
 async function meetingAction(action, trigger) {
@@ -821,7 +967,7 @@ async function meetingAction(action, trigger) {
   if (!meeting) return;
   const meetingId = meeting.id;
   const review = meeting.reviews.at(-1);
-  const reviewNumber = review?.number;
+  const reviewNumber = Number(trigger.dataset.review ?? review?.number);
   switch (action) {
     case 'refresh-meeting': await refreshMeeting(trigger, meetingId); break;
     case 'block-history': await openBlockHistory(trigger, meetingId); break;
@@ -840,6 +986,7 @@ async function meetingAction(action, trigger) {
       }
       break;
     case 'submit-review': await submitReview(meeting); break;
+    case 'review-notification': await openReviewNotification(trigger, meetingId, reviewNumber); break;
     case 'confirm-review':
       if (await act('respond', { meetingId, reviewNumber, decision: 'confirmed' })) { render(); say('已確認本版。'); }
       break;

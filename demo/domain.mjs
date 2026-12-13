@@ -125,6 +125,22 @@ function requireOfficer(meeting, actor) {
   ensure([meeting.hostId, meeting.recorderId].includes(actor.id), '這項操作由主持人或紀錄者執行。', 403);
 }
 
+export function reviewNotification(workspace, actorId, meetingId, reviewNumber, now = Date.now()) {
+  const actor = getActor(workspace, actorId);
+  const meeting = findMeeting(workspace, actor, meetingId);
+  ensure(actor.id === meeting.recorderId && meeting.participantIds.includes(actor.id), '只有紀錄者可準備送審通知。', 403);
+  const review = meeting.reviews.at(-1);
+  ensure(meeting.phase === 'review' && review?.number === reviewNumber && !review.returnedAt, '這個送審版本已停止收件。', 409);
+  ensure(now < Date.parse(review.deadline), '本版回覆期限已到。', 409);
+  const space = findSpace(workspace, actor, meeting.spaceId);
+  const recipients = review.roster.flatMap(({ id, name }) => {
+    const member = activeMember(workspace, id);
+    return member && space.memberIds.includes(id) && meeting.participantIds.includes(id) ? [{ id, name, email: member.email }] : [];
+  });
+  ensure(recipients.length, '本版已無具資格的通知對象。', 409);
+  return { number: review.number, deadline: review.deadline, recipients };
+}
+
 function list(value, max) {
   ensure(Array.isArray(value) && value.length <= max, '清單格式不正確或超過上限。');
   return value;
