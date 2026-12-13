@@ -16,7 +16,7 @@
 
 依序閱讀 [AGENTS](AGENTS.md)、本頁、[專案狀態](PROJECT_STATUS.md) 和 [更新紀錄](CHANGELOG.md)。根目錄保留 v1.1 基線。後續成果見 [M0-A 報告](handoff/M0-A.md)、[v1.2 導覽](handoff/v1.2/README.md) 及 [39 項決策](handoff/v1.2/PRODUCT_REQUIREMENTS.md)。
 
-完成上述 Git 核對後，請查閱 [專案接手確認報告](handoff/TAKEOVER.md) 與 [M0-B 技術驗證紀錄](handoff/M0-B.md)。Google 沙盒續測須先在共用桌面登入只含合成資料的獨立測試 Gmail，接著建立測試沙盒並完成 Google 驗證與授權。
+完成上述 Git 核對後，請查閱 [專案接手確認報告](handoff/TAKEOVER.md) 與 [M0-B 技術驗證紀錄](handoff/M0-B.md)。已核對第一個測試 Gmail 可開啟 Google Drive 和 Apps Script。沙盒端點仍待帳號本人完成 Google 驗證與授權。
 
 ## 執行合成資料版
 

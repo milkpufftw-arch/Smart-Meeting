@@ -1,5 +1,10 @@
 # 專案狀態與接續紀錄
 
+## 2026-12-13 M0-B 部署者登入與 Google 授權
+
+- 使用者確認目前帳號僅含測試資料。本次核對 Drive 與 Apps Script 使用同一個個人 Gmail，從 Drive 預覽確認一般、限制兩個合成檔的標記。Apps Script 沙盒已選「只有我自己」，Google 要求帳號本人驗證，待完成後才能確認沙盒端點與應用層讀取結果。
+- Node.js v24.22.3 執行 `node --test handoff/m0-b/probe/check.mjs`，7 項通過、0 項失敗。跨帳號 Drive 權限、撤權及實際 Apps Script 操作者辨識仍待驗證，M0-B 進階判定維持 NO-GO。[M0-B 技術驗證紀錄](handoff/M0-B.md)
+
 ## 2026-12-13 M0-B Google 沙盒續測
 
 - 共用桌面目前的 Drive 工作階段可見沙盒外的私人檔案。現有探針的 `drive.readonly` 涵蓋整個授權帳號，因此已請使用者在獨立瀏覽工作階段登入只含合成資料的 Gmail。先用部署者建立基線，接著使用第二個獨立帳號驗證測試檔分享及撤權前後的同一連結。
