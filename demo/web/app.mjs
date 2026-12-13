@@ -20,6 +20,9 @@ const taipeiDate = new Intl.DateTimeFormat('en-CA', {
 
 let workspace;
 let documentDraft;
+let draftBase;
+let conflicted = false;
+let retainedDraft;
 let dirty = false;
 let busy = false;
 let stage;
@@ -65,7 +68,7 @@ function request(path, body) {
 async function api(path, body) {
   const response = await request(path, body);
   const result = await response.json();
-  if (!response.ok) throw new Error(result.message);
+  if (!response.ok) throw Object.assign(new Error(result.message), { status: response.status });
   return result;
 }
 
@@ -74,19 +77,21 @@ async function refresh() {
   render();
 }
 
-async function act(action, input = {}) {
+async function act(action, input = {}, onError = (error) => say(error.message, 'error')) {
   if (busy) return false;
   busy = true;
   content.inert = true;
+  actorPicker.disabled = true;
   try {
     workspace = await api('/api/action', { action, ...input, revision: workspace.revision });
     return true;
   } catch (error) {
-    say(error.message, 'error');
+    onError(error);
     return false;
   } finally {
     busy = false;
     content.inert = false;
+    actorPicker.disabled = false;
   }
 }
 
@@ -172,7 +177,7 @@ function tableHtml(block, index, editable) {
     </div>` : ''}`;
 }
 
-function blocksHtml(blocks, editable = false) {
+function blocksHtml(blocks, editable = false, anchors = false) {
   if (!blocks.length) return '<p class="empty">這份文件還沒有內容。</p>';
   return blocks.map((block, index) => {
     let body;
@@ -180,7 +185,7 @@ function blocksHtml(blocks, editable = false) {
     else if (editable) body = `<textarea rows="1" data-block-text class="document-field ${block.type}" aria-label="${block.type === 'heading' ? '議程標題' : '會議內容'} ${index + 1}" maxlength="12000" placeholder="${block.type === 'heading' ? '輸入議程標題' : '輸入會議內容'}">${h(block.text)}</textarea>`;
     else if (block.type === 'heading') body = `<h2>${h(block.text)}</h2>`;
     else body = `<p class="document-copy">${h(block.text)}</p>`;
-    return `<section class="document-block block-${block.type}" id="block-${index}" data-block="${index}">
+    return `<section class="document-block block-${block.type}" ${anchors ? `id="block-${index}"` : ''} data-block="${index}">
       ${editable ? `<div class="block-marker" aria-hidden="true">${icons[block.type]}</div>${blockTools(index)}` : ''}<div class="block-body">${body}</div></section>`;
   }).join('');
 }
@@ -241,10 +246,8 @@ function meetingAside(meeting, doc) {
 
 function renderMeeting(meeting) {
   if (selectedMeeting !== meeting.id) {
-    selectedMeeting = meeting.id;
-    documentDraft = structuredClone(meeting.document);
-    stage = ['review', 'final'].includes(meeting.phase) ? 'review' : meeting.phase;
-    dirty = false;
+    clearDraft();
+    loadMeetingDraft(meeting);
   }
   const { participant, recorder, officer } = meetsRole(meeting);
   const currentReview = meeting.final ? meeting.reviews.find(({ number }) => number === meeting.final.reviewNumber) : meeting.reviews.at(-1);
@@ -256,6 +259,7 @@ function renderMeeting(meeting) {
   const doc = review?.document ?? (stage === 'preparation' && meeting.preparation ? meeting.preparation : documentDraft);
   const editable = participant && stage === meeting.phase && ['preparation', 'minutes'].includes(stage);
   const actions = [
+    meeting.phase !== 'final' ? button('更新檢視', 'refresh-meeting', 'class="secondary"') : '',
     editable ? button('儲存', 'save-meeting', 'class="secondary"') : '',
     stage === 'preparation' && meeting.phase === 'preparation' && officer ? button('開始會議', 'start-meeting', 'class="primary"') : '',
     stage === 'minutes' && meeting.phase === 'minutes' && recorder ? button('送審確認', 'submit-review', 'class="primary"') : '',
@@ -270,9 +274,11 @@ function renderMeeting(meeting) {
     <header class="editor-heading"><div>${statusPill(meeting.phase)}<h1>${h(documentDraft.title)}</h1><p>${h(dateLabel(documentDraft.date))} <span aria-hidden="true">·</span> ${h(memberName(meeting.recorderId))} · 紀錄者</p></div><div class="actions">${actions}</div></header>
     <nav class="stage-tabs" aria-label="會議階段">${steps.map(([id, name], index) => `<button type="button" data-action="stage" data-stage="${id}" class="stage-tab${id === stage ? ' selected' : ''}" ${id === stage ? 'aria-current="step"' : ''}><span aria-hidden="true">${index + 1}</span>${name}</button>`).join('')}</nav>
     <div class="meeting-layout"><article class="document-panel">
-      <div class="doc-heading"><div><h2>${stage === 'review' ? (meeting.final ? '正式會議紀錄' : '送審文件') : '工作文件'}</h2><span id="save-state" class="muted" aria-live="polite">${editable ? (dirty ? '尚未儲存' : '已儲存') : (review ? `第 ${review.number} 版 · 唯讀` : '唯讀檢視')}</span></div>${editable ? editorToolbar() : ''}</div>
+      <div class="doc-heading"><div><h2>${stage === 'review' ? (meeting.final ? '正式會議紀錄' : '送審文件') : '工作文件'}</h2><span id="save-state" class="muted" aria-live="polite">${editable ? saveLabel() : (review ? `第 ${review.number} 版 · 唯讀` : '唯讀檢視')}</span></div>${editable ? editorToolbar() : ''}</div>
+      <div id="draft-conflict" class="draft-message" ${conflicted ? '' : 'hidden'}><p>草稿保留在這個分頁。請比對最新版本後，再將所需內容貼回工作文件。</p>${button('比對最新版本', 'refresh-meeting', 'class="secondary"')}</div>
+      ${retainedDraft ? `<div class="draft-message"><p>已載入最新版本。離開這場會議或重新整理前，仍可取回剛才的草稿內容。</p>${button('查看保留草稿', 'show-retained-draft', 'class="secondary"')}</div>` : ''}
       ${editable ? `<div class="document-meta"><label>會議名稱<input data-document-title value="${h(doc.title)}" maxlength="120"></label><label>會議日期<input type="date" data-document-date value="${h(doc.date)}"></label></div>` : ''}
-      ${available ? `<div class="document-body">${blocksHtml(doc.blocks, editable)}${proposalsHtml(doc, editable)}</div>` : ''}
+      ${available ? `<div class="document-body">${blocksHtml(doc.blocks, editable, true)}${proposalsHtml(doc, editable)}</div>` : ''}
       ${stage === 'review' ? reviewPanel(meeting, review, meeting.final) : ''}
     </article>${meetingAside(meeting, doc)}</div>`;
 }
@@ -381,8 +387,8 @@ function render() {
   breadcrumb.textContent = active === 'meetings' ? '會議空間 / 主管會議' : `主管會議空間 / ${sections.find(([name]) => name === active)?.[2] ?? '我的首頁'}`;
   actorPicker.innerHTML = workspace.members.filter(({ active }) => active).map(({ id, name, admin }) => `<option value="${h(id)}">${h(name)}${admin ? ' · 管理者' : ''}</option>`).join('');
   actorPicker.value = workspace.actorId;
-  actorPicker.disabled = false;
-  if (page !== 'meeting') selectedMeeting = undefined;
+  actorPicker.disabled = busy;
+  if (page !== 'meeting') clearDraft();
   switch (page) {
     case 'meeting': {
       const meeting = workspace.meetings.find((item) => item.id === id);
@@ -401,21 +407,112 @@ function render() {
 
 function clearDraft() {
   dirty = false;
+  conflicted = false;
+  retainedDraft = undefined;
   selectedMeeting = undefined;
+}
+
+function loadMeetingDraft(meeting) {
+  selectedMeeting = meeting.id;
+  documentDraft = structuredClone(meeting.document);
+  draftBase = meeting.document;
+  stage = ['review', 'final'].includes(meeting.phase) ? 'review' : meeting.phase;
+  dirty = false;
+  conflicted = false;
+}
+
+function saveLabel() {
+  if (conflicted) return '有版本衝突，草稿尚未儲存';
+  return dirty ? '尚未儲存' : '已儲存';
 }
 
 function markDirty() {
   dirty = true;
   const saveState = content.querySelector('#save-state');
-  if (saveState) saveState.textContent = '尚未儲存';
+  if (saveState) saveState.textContent = saveLabel();
+}
+
+function changedBlocks() {
+  const sameOrder = documentDraft.blocks.length === draftBase.blocks.length
+    && documentDraft.blocks.every(({ id, type }, index) => id === draftBase.blocks[index].id && type === draftBase.blocks[index].type);
+  if (!sameOrder || documentDraft.title !== draftBase.title || documentDraft.date !== draftBase.date
+    || JSON.stringify(documentDraft.proposals) !== JSON.stringify(draftBase.proposals)) return null;
+  return documentDraft.blocks.flatMap(({ revision, ...block }, index) => {
+    const { revision: expectedRevision = 0, ...before } = draftBase.blocks[index];
+    return JSON.stringify(block) === JSON.stringify(before) ? [] : [{ ...block, expectedRevision }];
+  });
 }
 
 async function saveDraft() {
+  if (busy) return false;
   if (!dirty) return true;
-  if (!await act('saveDocument', { meetingId: selectedMeeting, document: documentDraft })) return false;
-  documentDraft = structuredClone(workspace.meetings.find(({ id }) => id === selectedMeeting).document);
+  const meeting = workspace.meetings.find(({ id }) => id === selectedMeeting);
+  const edits = changedBlocks();
+  const saveState = content.querySelector('#save-state');
+  if (saveState) saveState.textContent = '儲存中…';
+  const onError = (error) => {
+    if (error.status === 409) {
+      conflicted = true;
+      content.querySelector('#draft-conflict')?.removeAttribute('hidden');
+    }
+    markDirty();
+    say(error.status ? error.message : '無法確認是否已儲存。草稿仍在，可以重試。', 'error');
+  };
+  const saved = edits === null
+    ? await act('saveDocument', { meetingId: meeting.id, document: documentDraft }, onError)
+    : await act('saveBlocks', { meetingId: meeting.id, editEpoch: meeting.editEpoch ?? 0, blocks: edits }, onError);
+  if (!saved) return false;
+  draftBase = workspace.meetings.find(({ id }) => id === meeting.id).document;
+  documentDraft = structuredClone(draftBase);
   dirty = false;
+  conflicted = false;
   return true;
+}
+
+function draftContents(doc, ids) {
+  if (ids) {
+    return ids.map((id) => {
+      const block = doc.blocks.find((item) => item.id === id);
+      return block ? blocksHtml([block]) : '<p class="muted">這個區塊已移除。</p>';
+    }).join('');
+  }
+  return `<p><strong>${h(doc.title)}</strong> · ${h(doc.date)}</p>${blocksHtml(doc.blocks)}${proposalsHtml(doc, false)}`;
+}
+
+async function refreshMeeting(trigger, meetingId) {
+  const requested = readRoute();
+  const requestingActor = actorId;
+  const initialWorkspace = workspace;
+  trigger.disabled = true;
+  try {
+    const latest = await api('/api/workspace');
+    if (busy || dialog.open || initialWorkspace !== workspace || requested !== readRoute() || requestingActor !== actorId) return;
+    const meeting = latest.meetings.find(({ id }) => id === meetingId);
+    if (!meeting) throw new Error('找不到這場會議。');
+    const useLatest = () => {
+      workspace = latest;
+      loadMeetingDraft(meeting);
+      render();
+      return true;
+    };
+    if (!dirty) {
+      useLatest();
+      say('已載入最新版本。');
+      return;
+    }
+    const edits = changedBlocks();
+    const ids = edits?.length ? edits.map(({ id }) => id) : null;
+    openDialog('比對草稿與最新版本', `<p>載入後可從「查看保留草稿」複製內容。請先核對工作文件再貼回。</p>
+      <div class="draft-comparison"><section><h3>我的草稿</h3>${draftContents(documentDraft, ids)}</section>
+      <section><h3>最新版本</h3>${draftContents(meeting.document, ids)}</section></div>`, '載入最新版本', () => {
+      retainedDraft = { doc: documentDraft, ids };
+      return useLatest();
+    });
+  } catch (error) {
+    if (requested === readRoute() && requestingActor === actorId) say(error.message, 'error');
+  } finally {
+    trigger.disabled = false;
+  }
 }
 
 function openDialog(title, body, submitLabel, handler) {
@@ -556,6 +653,10 @@ async function meetingAction(action, trigger) {
   const review = meeting.reviews.at(-1);
   const reviewNumber = review?.number;
   switch (action) {
+    case 'refresh-meeting': await refreshMeeting(trigger, meetingId); break;
+    case 'show-retained-draft':
+      openDialog('保留的草稿', draftContents(retainedDraft.doc, retainedDraft.ids));
+      break;
     case 'stage':
       if (await saveDraft()) { stage = trigger.dataset.stage; render(); }
       break;

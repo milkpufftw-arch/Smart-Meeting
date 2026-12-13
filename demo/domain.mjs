@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+
+export const maxDocumentBytes = 2 * 1024 * 1024;
 
 export class WorkspaceError extends Error {
   constructor(message, status = 400) {
@@ -109,6 +112,30 @@ function documentId(existing, seen, proposed) {
   return proposed;
 }
 
+function cleanBlock(block, id) {
+  ensure(block && ['heading', 'text', 'table'].includes(block.type), '不支援的議程項目。');
+  if (block.type !== 'table') return { id, type: block.type, text: string(block.text, 12000) };
+  const rows = list(block.cells, 30);
+  ensure(rows.length > 0 && Array.isArray(rows[0]) && rows[0].length > 0, '表格至少保留一列一欄。');
+  const cols = rows[0].length;
+  return {
+    id, type: 'table', caption: string(block.caption, 120),
+    cells: rows.map((row) => {
+      ensure(list(row, 10).length === cols, '表格須為矩形。');
+      return row.map((cell) => string(cell, 2000));
+    }),
+  };
+}
+
+function versionBlock(block, current, revision) {
+  const { revision: _revision, ...contents } = current ?? {};
+  return isDeepStrictEqual(block, contents) ? current : { ...block, revision };
+}
+
+function checkDocumentSize(document) {
+  ensure(Buffer.byteLength(JSON.stringify(document)) <= maxDocumentBytes, '本機工作文件超過 2 MB 上限。', 413);
+}
+
 function cleanDocument(input, meeting, workspace) {
   ensure(input && typeof input === 'object', '請提供有效的工作文件。');
   const { document } = meeting;
@@ -118,19 +145,8 @@ function cleanDocument(input, meeting, workspace) {
     title: requiredText(input.title, 120, '請輸入會議名稱。'),
     date: date(input.date),
     blocks: list(input.blocks, 150).map((block) => {
-      ensure(block && ['heading', 'text', 'table'].includes(block.type), '不支援的議程項目。');
-      const id = documentId(document.blocks, blocksSeen, block.id);
-      if (block.type !== 'table') return { id, type: block.type, text: string(block.text, 12000) };
-      const rows = list(block.cells, 30);
-      ensure(rows.length > 0 && Array.isArray(rows[0]) && rows[0].length > 0, '表格至少保留一列一欄。');
-      const cols = rows[0].length;
-      return {
-        id, type: 'table', caption: string(block.caption, 120),
-        cells: rows.map((row) => {
-          ensure(list(row, 10).length === cols, '表格須為矩形。');
-          return row.map((cell) => string(cell, 2000));
-        }),
-      };
+      const id = documentId(document.blocks, blocksSeen, block?.id);
+      return versionBlock(cleanBlock(block, id), document.blocks.find((current) => current.id === id), workspace.revision + 1);
     }),
     proposals: list(input.proposals, 30).map((proposal) => {
       ensure(proposal && typeof proposal === 'object', '追蹤草稿格式不正確。');
@@ -141,6 +157,27 @@ function cleanDocument(input, meeting, workspace) {
     }),
     carriedTaskIds: document.carriedTaskIds,
   };
+}
+
+function saveBlocks(workspace, meeting, input) {
+  ensure(input.editEpoch === (meeting.editEpoch ?? 0), '會議階段已變更，請先比對並載入最新版本。', 409);
+  const blocks = list(input.blocks, 150);
+  const seen = new Set();
+  let changed = false;
+  for (const edit of blocks) {
+    ensure(edit && !seen.has(edit.id) && Number.isInteger(edit.expectedRevision) && edit.expectedRevision >= 0, '區塊版本格式不正確。');
+    seen.add(edit.id);
+    const index = meeting.document.blocks.findIndex(({ id }) => id === edit.id);
+    const current = meeting.document.blocks[index];
+    ensure(current && edit.type === current.type, '這個區塊已移除或變更，請先比對並載入最新版本。', 409);
+    const next = versionBlock(cleanBlock(edit, current.id), current, workspace.revision + 1);
+    if (next === current) continue;
+    ensure((current.revision ?? 0) === edit.expectedRevision, '同一區塊已有更新，請先比對並載入最新版本。', 409);
+    meeting.document.blocks[index] = next;
+    changed = true;
+  }
+  if (changed) checkDocumentSize(meeting.document);
+  return changed;
 }
 
 function reviewSummary(review, now) {
@@ -203,12 +240,17 @@ function applyMeetingAction(workspace, actor, input, now, at) {
     case 'saveDocument':
       ensure(['preparation', 'minutes'].includes(meeting.phase), '這個版本已凍結，請先退回編輯。', 409);
       meeting.document = cleanDocument(input.document, meeting, workspace);
+      checkDocumentSize(meeting.document);
       break;
+    case 'saveBlocks':
+      ensure(['preparation', 'minutes'].includes(meeting.phase), '這個版本已凍結，請查看最新版本。', 409);
+      return saveBlocks(workspace, meeting, input);
     case 'startMeeting':
       requireOfficer(meeting, actor);
       ensure(meeting.phase === 'preparation', '會議已開始。', 409);
       meeting.preparation = structuredClone(meeting.document);
       meeting.phase = 'minutes';
+      meeting.editEpoch = (meeting.editEpoch ?? 0) + 1;
       break;
     case 'submitReview': {
       ensure(actor.id === meeting.recorderId, '只有紀錄者可送審。', 403);
@@ -224,6 +266,7 @@ function applyMeetingAction(workspace, actor, input, now, at) {
         deadline: new Date(due).toISOString(), responses: [],
       });
       meeting.phase = 'review';
+      meeting.editEpoch = (meeting.editEpoch ?? 0) + 1;
       break;
     }
     case 'respond': {
@@ -268,7 +311,7 @@ function applyMeetingAction(workspace, actor, input, now, at) {
 export function applyWorkspaceAction(workspace, actorId, input, now = Date.now()) {
   const actor = getActor(workspace, actorId);
   ensure(input && typeof input === 'object', '請提供操作內容。');
-  ensure(input.revision === workspace.revision, '資料已更新。請先保留你的修改，再重新載入。', 409);
+  if (input.action !== 'saveBlocks') ensure(input.revision === workspace.revision, '資料已更新，請重新載入最新版本。', 409);
   const next = structuredClone(workspace);
   const at = new Date(now).toISOString();
   switch (input.action) {
@@ -276,7 +319,8 @@ export function applyWorkspaceAction(workspace, actorId, input, now = Date.now()
     case 'saveSettings': saveSettings(next, actor, input); break;
     case 'saveMember': saveMember(next, actor, input); break;
     case 'updateTracking': updateTracking(next, actor, input, at); break;
-    default: applyMeetingAction(next, actor, input, now, at);
+    default:
+      if (applyMeetingAction(next, actor, input, now, at) === false) return workspace;
   }
   next.revision += 1;
   return next;

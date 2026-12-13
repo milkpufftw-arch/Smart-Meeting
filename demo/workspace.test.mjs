@@ -67,6 +67,54 @@ test('stale changes, missing roles and malformed tables are rejected', () => {
   assert.throws(() => run(reviewState, 'respond', { reviewNumber: 1, decision: 'confirmed' }, 'yiting'), /不在這個版本/);
 });
 
+test('separate blocks save from a shared baseline and lost responses can be retried without a second write', () => {
+  const original = sampleWorkspace();
+  const edit = (id, text) => ({ id, type: 'text', text, expectedRevision: 0 });
+  const save = (state, actor, blocks) => run(state, 'saveBlocks', { revision: original.revision, editEpoch: 0, blocks }, actor);
+  const firstEdit = edit('dec-notes', '甲儲存第一段');
+  const secondEdit = edit('dec-agenda-notes', '乙儲存另一段');
+  const first = save(original, 'xiaoan', [firstEdit]);
+  const second = save(first, 'yucheng', [secondEdit]);
+  const { blocks } = second.meetings[0].document;
+  assert.equal(blocks[1].text, firstEdit.text);
+  assert.equal(blocks[4].text, secondEdit.text);
+  assert.equal(blocks[1].revision, first.revision);
+  assert.equal(blocks[4].revision, second.revision);
+  assert.strictEqual(save(second, 'xiaoan', [firstEdit]), second);
+  assert.throws(() => save(first, 'yucheng', [secondEdit, { ...firstEdit, text: '不同的第一段' }]), /同一區塊已有更新/);
+  assert.notEqual(first.meetings[0].document.blocks[4].text, secondEdit.text);
+  assert.throws(() => save(first, 'yucheng', [edit('nov-notes', '另一場的區塊')]), /區塊已移除或變更/);
+
+  const withMember = run(second, 'saveMember', { name: '尚未加入會議', email: 'outsider@example.test' });
+  const outsider = withMember.members.at(-1).id;
+  assert.throws(() => save(withMember, outsider, [firstEdit]), /只有這場會議的與會者/);
+  const inactive = run(second, 'saveMember', { memberId: 'yucheng', active: false });
+  assert.throws(() => save(inactive, 'yucheng', [secondEdit]), /有效的模擬身分/);
+});
+
+test('table edits are atomic, stale structure is rejected, and old edits cannot recreate a block or cross a phase', () => {
+  const original = sampleWorkspace();
+  const table = original.meetings[0].document.blocks[2];
+  const blockEdit = (changes) => ({ ...structuredClone(table), expectedRevision: 0, ...changes });
+  const save = (state, editEpoch, edit) => run(state, 'saveBlocks', { editEpoch, blocks: [edit] }, 'yucheng');
+  const longer = save(original, 0, blockEdit({ cells: [...table.cells, ['新列', '', '']] }));
+  const wider = blockEdit({ cells: table.cells.map((row) => [...row, '新欄']) });
+  assert.throws(() => save(longer, 0, wider), /同一區塊已有更新/);
+  assert.throws(() => save(original, 0, blockEdit({ cells: [['1', '2'], ['3']] })), /矩形/);
+  const document = structuredClone(original.meetings[0].document);
+  document.blocks.splice(2, 1);
+  assert.throws(() => run(longer, 'saveDocument', { document, revision: original.revision }), /資料已更新/);
+  const deleted = run(longer, 'saveDocument', { document });
+  assert.throws(() => save(deleted, 0, wider), /區塊已移除或變更/);
+  const started = run(longer, 'startMeeting');
+  assert.throws(() => save(started, 0, wider), /會議階段已變更/);
+  const ready = submit(started);
+  assert.throws(() => save(ready, 1, wider), /已凍結/);
+  const returned = run(ready, 'returnToMinutes');
+  assert.throws(() => save(returned, 1, wider), /會議階段已變更/);
+  assert.equal(ready.meetings[0].reviews[0].document.blocks[2].cells[3][0], '新列');
+});
+
 test('test settings reject real service identifiers and revoked reviewer blocks finalization', () => {
   const original = sampleWorkspace();
   assert.throws(() => run(original, 'saveSettings', { folder: 'https://drive.google.com/', reviewHours: 24 }), /模擬資料夾/);

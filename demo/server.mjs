@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { applyWorkspaceAction, finalizedRecord, WorkspaceError, workspaceView } from './domain.mjs';
+import { applyWorkspaceAction, finalizedRecord, maxDocumentBytes, WorkspaceError, workspaceView } from './domain.mjs';
 import { meetingDocx } from './docx.mjs';
 import { sampleWorkspace } from './seed.mjs';
 
@@ -73,7 +73,7 @@ async function parseRequest(request) {
   let size = 0;
   for await (const chunk of request) {
     size += chunk.length;
-    if (size > 2 * 1024 * 1024) throw new WorkspaceError('本機工作文件超過 2 MB 上限。', 413);
+    if (size > maxDocumentBytes) throw new WorkspaceError('本機工作文件超過 2 MB 上限。', 413);
     chunks.push(chunk);
   }
   try {
@@ -100,8 +100,9 @@ const server = createServer(async (request, response) => {
     } else if (request.method === 'POST' && path === '/api/action') {
       const input = await parseRequest(request);
       // This synchronous read, revision check, and replacement run together in one server process.
-      const next = applyWorkspaceAction(load(), actor, input);
-      save(next);
+      const current = load();
+      const next = applyWorkspaceAction(current, actor, input);
+      if (next !== current) save(next);
       json(response, 200, workspaceView(next, actor));
     } else {
       json(response, 404, { message: '找不到這個頁面。' });
