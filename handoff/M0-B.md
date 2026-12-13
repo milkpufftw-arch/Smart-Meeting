@@ -40,6 +40,12 @@ Node v24.22.3 本次執行 `node --test handoff/m0-b/probe/check.mjs`，7 通過
 
 核對探針 manifest 僅要求電子郵件身分與 Drive 唯讀。Apps Script 的測試部署頁要求先建立網頁應用程式部署，因此沙盒設定為以部署者執行、只有部署者本人可存取。畫面開始 OAuth 流程後，Google 提示備援電話最近有異動並要求本人驗證。已交接授權畫面，尚未確認授權或部署完成。本次無共享權限變更，跨帳號 ACL、停用、直接及繼承撤權與舊連結重開均未執行。探針本機測試 7 通過、0 失敗。進階判定維持 NO-GO。
 
+### 2026-12-13 私人 Google 登入版
+
+使用者另行授權以常用 Gmail 驗證基本身分，將會議保留為合成資料，範圍限 M0-B 私人測試。`demo/` 的私人模式採 Google OpenID Connect `openid email`。授權回呼驗證瀏覽器與請求綁定，以及 ID token 簽章、發行方、有效期限、audience 和指定的 Gmail。通過後開啟合成角色工作階段，所有會議資料沿用本機儲存，scope 限身分。
+
+本機測試在 Node v24.22.3 執行 `node --test demo/*.test.mjs handoff/m0-b/probe/check.mjs`，25 通過、0 失敗。Chromium 用合成的 Google 回應驗證登入後回到原會議連結、顯示合成角色及登出後拒絕資料請求。共用桌面本機服務已啟動，等待測試 OAuth 用戶端與帳號本人登入。此測試只涵蓋可信身分鏈路的候選實作。Apps Script 的兩種執行身分、Drive 隔離與撤權仍待獨立測試帳號實測，原門檻及 NO-GO 結論維持。
+
 | 檢驗 | 需求／案例 | 結果與證據 |
 |---|---|---|
 | 官方平台限制 | R01、R02、R23 | 已查閱 Apps Script Session、Web Apps、Drive 權限及配額文件，HTTP 200。有文件證據，實際帳號行為未測。 |

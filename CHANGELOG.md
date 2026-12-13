@@ -1,5 +1,9 @@
 # 變更紀錄
 
+## 2026-12-13 · 合成資料版私人 Google 登入
+
+新增單一 Gmail 私人登入選項，使用 Google OpenID Connect 的 `openid email` 驗證帳號，登入後映射到合成會議角色。沿用原有本機資料與成員授權，原合成資料多人版維持原本的啟動方式。
+
 ## 2026-12-13 · M0-B 測試 Gmail 已登入
 
 記錄部署者測試 Gmail 在 Drive 及 Apps Script 的登入、兩個合成檔的 Drive 預覽與 Google 身分驗證交接。跨帳號權限與撤權仍待實測。

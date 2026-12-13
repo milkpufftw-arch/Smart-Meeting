@@ -1,5 +1,10 @@
 # 專案狀態與接續紀錄
 
+## 2026-12-13 M0-B 合成資料私人 Google 登入版
+
+- 在 `demo/` 新增由環境設定啟用的單一 Gmail 私人登入模式。Google OpenID Connect 請求 `openid email`，驗證 Google 簽章、發行方、有效期限、用戶端與請求綁定後，以指定信箱映射到合成的陳小安角色。工作階段沿用本機伺服器的成員及空間授權，Google 權杖與實際 Gmail 不寫進會議資料。純合成的多人模式可依原方式啟動。
+- Node.js v24.22.3 執行 `node --test demo/*.test.mjs handoff/m0-b/probe/check.mjs`，25 項通過、0 失敗。Chromium 用合成的 Google 回應驗證登入、會議連結、合成角色和登出。私人版已可在共用桌面本機開啟。目前沒有測試 OAuth 用戶端，已請使用者在共用桌面登入 Google Cloud Console，以便建立只用於本次測試的設定。實際 Google 登入及原有 Drive 權限／撤權實測均待完成。[M0-B 技術驗證紀錄](handoff/M0-B.md)
+
 ## 2026-12-13 M0-B 部署者登入與 Google 授權
 
 - 使用者確認目前帳號僅含測試資料。本次核對 Drive 與 Apps Script 使用同一個個人 Gmail，從 Drive 預覽確認一般、限制兩個合成檔的標記。Apps Script 沙盒已選「只有我自己」，Google 要求帳號本人驗證，待完成後才能確認沙盒端點與應用層讀取結果。

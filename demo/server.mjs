@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { applyWorkspaceAction, finalizedRecord, finalNotification, maxDocumentBytes, meetingBlockHistory, reviewNotification, WorkspaceError, workspaceView } from './domain.mjs';
 import { meetingDocx } from './docx.mjs';
+import { createGoogleSignIn, readGoogleSignInConfig } from './google-sign-in.mjs';
 import { addMeetingSpaces, sampleWorkspace } from './seed.mjs';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
@@ -14,7 +15,14 @@ const host = process.env.HOST ?? '127.0.0.1';
 const port = Number(process.env.PORT ?? '3000');
 const sessions = new Map();
 const sessionSeconds = 8 * 60 * 60;
-const sessionName = 'smart_meeting_demo';
+const authMode = process.env.DEMO_AUTH_MODE ?? 'mock';
+if (!['mock', 'google'].includes(authMode)) throw new Error('Unknown demo authentication mode');
+if (authMode === 'google' && !process.env.DEMO_DATA_DIR) throw new Error('Set DEMO_DATA_DIR for the private Google preview');
+const sessionName = authMode === 'google' ? 'smart_meeting_private' : 'smart_meeting_demo';
+const sessionPattern = new RegExp(`(?:^|;\\s*)${sessionName}=([a-f0-9]{64})(?:;|$)`);
+const googleConfig = authMode === 'google' ? readGoogleSignInConfig(process.env) : null;
+const googleSignIn = googleConfig ? createGoogleSignIn(googleConfig) : null;
+const googleDemoActor = 'xiaoan';
 const files = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/app.mjs', ['app.mjs', 'text/javascript; charset=utf-8']],
@@ -57,6 +65,7 @@ function respond(response, status, type, body, headers = {}) {
     'Content-Type': type,
     'X-Content-Type-Options': 'nosniff',
     'Cache-Control': 'no-store',
+    'Referrer-Policy': 'no-referrer',
     'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'",
     ...headers,
   });
@@ -68,26 +77,31 @@ function json(response, status, body, headers) {
 }
 
 function sessionToken(request) {
-  return (request.headers.cookie ?? '').match(/(?:^|;\s*)smart_meeting_demo=([a-f0-9]{64})(?:;|$)/)?.[1];
+  return (request.headers.cookie ?? '').match(sessionPattern)?.[1];
 }
 
 function sessionCookie(request, token, seconds) {
-  const secure = request.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
+  const secure = googleConfig?.secure || request.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
   return `${sessionName}=${token}; Path=/; Max-Age=${seconds}; HttpOnly; SameSite=Strict${secure}`;
 }
 
-function signIn(request, response, workspace, input) {
-  const email = typeof input?.email === 'string' ? input.email.trim().toLowerCase() : '';
-  const person = workspace.members.find((member) => member.active && member.email === email);
-  if (!person || input.code !== `demo-${email.split('@')[0]}`) throw new WorkspaceError('模擬帳號或登入碼不正確。', 401);
+function openSession(request, actor) {
   const now = Date.now();
   for (const [token, session] of sessions) {
     if (session.until <= now) sessions.delete(token);
   }
   sessions.delete(sessionToken(request));
   const token = randomBytes(32).toString('hex');
-  sessions.set(token, { actor: person.id, until: now + sessionSeconds * 1000 });
-  json(response, 200, workspaceView(workspace, person.id), { 'Set-Cookie': sessionCookie(request, token, sessionSeconds) });
+  sessions.set(token, { actor, until: now + sessionSeconds * 1000 });
+  return sessionCookie(request, token, sessionSeconds);
+}
+
+function signIn(request, response, workspace, input) {
+  const email = typeof input?.email === 'string' ? input.email.trim().toLowerCase() : '';
+  const person = workspace.members.find((member) => member.active && member.email === email);
+  if (!person || input.code !== `demo-${email.split('@')[0]}`) throw new WorkspaceError('模擬帳號或登入碼不正確。', 401);
+  const cookie = openSession(request, person.id);
+  json(response, 200, workspaceView(workspace, person.id), { 'Set-Cookie': cookie });
 }
 
 function sessionActor(request, workspace) {
@@ -95,7 +109,7 @@ function sessionActor(request, workspace) {
   const session = sessions.get(token);
   if (!session || session.until <= Date.now() || !workspace.members.some(({ id, active }) => id === session.actor && active)) {
     sessions.delete(token);
-    throw new WorkspaceError('請重新登入模擬帳號。', 401);
+    throw new WorkspaceError(authMode === 'google' ? '請重新以 Google 登入。' : '請重新登入模擬帳號。', 401);
   }
   if (request.headers['x-expected-actor'] && request.headers['x-expected-actor'] !== session.actor) {
     throw new WorkspaceError('這個瀏覽器的登入帳號已切換，請重新整理。', 401);
@@ -135,7 +149,8 @@ async function parseRequest(request) {
 
 const server = createServer(async (request, response) => {
   try {
-    const path = new URL(request.url, 'http://localhost').pathname;
+    const url = new URL(request.url, 'http://localhost');
+    const path = url.pathname;
     const exportRoute = /^\/api\/meetings\/([a-z0-9-]{1,80})\/final(\.docx)?$/i.exec(path);
     const historyRoute = /^\/api\/meetings\/([a-z0-9-]{1,80})\/blocks\/([a-z0-9-]{1,80})\/history$/i.exec(path);
     const notificationRoute = /^\/api\/meetings\/([a-z0-9-]{1,80})\/(reviews|final)\/([1-9]\d{0,8})\/notification$/i.exec(path);
@@ -144,7 +159,25 @@ const server = createServer(async (request, response) => {
       respond(response, 200, mime, readFileSync(join(root, 'web', file)));
     } else if (request.method === 'GET' && path === '/favicon.ico') {
       respond(response, 204, 'image/x-icon', '');
+    } else if (request.method === 'GET' && path === '/api/auth') {
+      json(response, 200, { mode: authMode, ready: authMode === 'mock' || !!googleSignIn });
+    } else if (request.method === 'GET' && path === '/auth/google' && googleSignIn) {
+      const { location, cookie } = googleSignIn.begin(url);
+      respond(response, 303, 'text/plain; charset=utf-8', '', { Location: location, 'Set-Cookie': cookie });
+    } else if (request.method === 'GET' && path === '/auth/google/callback' && googleSignIn) {
+      const result = await googleSignIn.complete(request, url);
+      const cookies = [result.cookie];
+      let location = result.location;
+      if (result.verified) {
+        if (load().members.some(({ id, active }) => id === googleDemoActor && active)) {
+          cookies.push(openSession(request, googleDemoActor));
+        } else {
+          location = '/?google=retry';
+        }
+      }
+      respond(response, 303, 'text/plain; charset=utf-8', '', { Location: location, 'Set-Cookie': cookies });
     } else if (request.method === 'POST' && path === '/api/login') {
+      if (authMode !== 'mock') throw new WorkspaceError('此私人測試版使用 Google 登入。', 403);
       const input = await parseRequest(request);
       signIn(request, response, load(), input);
     } else if (request.method === 'POST' && path === '/api/logout') {

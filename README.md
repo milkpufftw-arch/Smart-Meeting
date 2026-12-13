@@ -48,6 +48,22 @@
 
 執行所有本機驗證 `node --test demo/*.test.mjs handoff/m0-b/probe/check.mjs`。單獨重跑 10 個模擬身分的併發驗證可執行 `node --test demo/concurrency.test.mjs`，測試會啟動獨立的本機暫存伺服器並輸出 API 延遲。
 
+### 用 Google 登入私人測試版
+
+此模式讓一個指定的 Gmail 以合成的陳小安角色進入會議。OAuth 只要求 `openid email`，實際 Gmail 僅供登入核對。會議、成員和通知仍使用合成身分與本機資料。使用一個新建的測試資料目錄。
+
+在 Google Auth Platform 的測試專案建立「網頁應用程式」OAuth 用戶端，加入擬登入的 Gmail 為測試使用者，將 `http://127.0.0.1:3100/auth/google/callback` 登錄為授權重新導向 URI。將下載的用戶端 JSON 保存在儲存庫外，並限制為自己的帳號可讀。以實際設定替換以下範例值。
+
+```sh
+DEMO_AUTH_MODE=google DEMO_GOOGLE_ORIGIN=http://127.0.0.1:3100 \
+  DEMO_GOOGLE_ACCOUNT=synthetic-owner@gmail.com \
+  DEMO_GOOGLE_CREDENTIALS=/path/outside/repo/client.json \
+  DEMO_DATA_DIR=/path/outside/repo/fresh-synthetic-data \
+  HOST=127.0.0.1 PORT=3100 node demo/server.mjs
+```
+
+使用啟動服務的同一台電腦或共用 Cloud 桌面的 Chrome 開啟 `http://127.0.0.1:3100`，點「使用 Google 登入」。由 Google 頁面完成帳號選擇與驗證。返回後可用合成的陳小安角色演練會議，右上角可登出。啟用 Google 模式時，原本的模擬登入碼入口關閉。若 Google 設定缺漏，私人版只顯示待設定狀態。Cloud 執行環境可用 `NODE_USE_ENV_PROXY=1` 讓 Node.js 24 採用環境已配置的對外連線代理。
+
 新對話可貼入以下指示。
 
 > 從 Smart-Meeting 的 codex/ai-handoff 分支接續，先讀根目錄三份管理文件、核對遠端 SHA 及未提交變更，依 PROJECT_STATUS.md 回報進度與待辦，等待我指定下一階段。
