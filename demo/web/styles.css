@@ -53,11 +53,26 @@ small, .muted { color: var(--muted); }
 .live-dot { background: #86d9be; width: 7px; height: 7px; border-radius: 100%; }
 .app-shell { margin-left: 219px; }
 .topbar { background: white; border-bottom: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; gap: 14px; min-height: 64px; padding: 10px clamp(20px, 4vw, 55px); }
-.breadcrumb { color: var(--muted); font-size: .86rem; word-break: keep-all; }
+.sidebar[hidden], .topbar[hidden] { display: none; }
+.app-shell:has(.topbar[hidden]) { margin-left: 0; }
+.space-switch { display: flex; align-items: center; gap: .5rem; min-width: 0; }
+.space-switch label { color: var(--muted); white-space: nowrap; }
+.space-switch select { max-width: 16rem; padding: 6px 8px; text-overflow: ellipsis; }
 .account { display: flex; gap: 9px; align-items: center; font-size: .84rem; white-space: nowrap; }
-.account label { color: var(--muted); }
-.account select { max-width: 210px; padding: 6px 8px; }
+.account span { overflow: hidden; text-overflow: ellipsis; }
 main { max-width: 1420px; margin: 0 auto; padding: 35px clamp(20px, 4vw, 55px) 80px; }
+.sign-in main { display: grid; place-items: center; min-height: 100svh; padding-block: 1.5rem; }
+.sign-in-panel { width: min(100%, 28rem); margin: 0; padding: clamp(1.25rem, 5vw, 2rem); }
+.sign-in-title { display: flex; align-items: center; gap: .75rem; margin-bottom: .75rem; }
+.sign-in-title h1 { font-size: 1.85rem; }
+.sign-in-panel > p, .sign-in-examples { color: var(--muted); font-size: .9rem; }
+.sign-in-panel form { display: grid; gap: .75rem; margin-top: 1.25rem; }
+.sign-in-panel label { display: grid; gap: .25rem; }
+.signin-error { color: #943832; font-size: .86rem; }
+.signin-error:empty { display: none; }
+.sign-in-examples { margin-top: 1rem; padding-top: .75rem; border-top: 1px solid var(--line); }
+.sign-in-examples summary { cursor: pointer; color: var(--teal-dark); font-weight: 620; }
+.sign-in-examples dl { margin: .5rem 0; }
 .page-heading, .editor-heading { display: flex; align-items: end; justify-content: space-between; gap: 18px; margin-bottom: 26px; }
 .page-heading p, .editor-heading p { margin-top: 8px; color: var(--muted); font-size: .9rem; }
 .editor-heading h1 { margin-top: 9px; }
@@ -277,8 +292,10 @@ dialog:has(.draft-comparison) { width: min(960px, calc(100% - 24px)); }
   .sidebar { width: 53px; padding-inline: 4px; }
   .app-shell { margin-left: 53px; }
   .topbar, main { padding-inline: 11px; }
-  .topbar { flex-wrap: wrap; gap: 3px; }
-  .breadcrumb { font-size: .75rem; }
+  .topbar { flex-wrap: wrap; gap: 6px; }
+  .space-switch { width: 100%; }
+  .space-switch select { flex: 1; }
+  .account span { max-width: 12rem; }
   .page-heading, .editor-heading { align-items: start; flex-direction: column; gap: 10px; }
   .stage-tabs { gap: 9px; }
   .stage-tab { font-size: .75rem; }

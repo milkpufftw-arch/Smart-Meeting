@@ -3,14 +3,14 @@ import { inflateRawSync } from 'node:zlib';
 import { test } from 'node:test';
 import { applyWorkspaceAction, finalizedRecord, meetingBlockHistory, workspaceView } from './domain.mjs';
 import { meetingDocx } from './docx.mjs';
-import { sampleWorkspace } from './seed.mjs';
+import { sampleWorkspace, supervisorSpaceId } from './seed.mjs';
 
 const meetingId = 'december-supervisors';
 const now = Date.parse('2026-12-18T01:00:00Z');
 const deadline = '2026-12-18T03:00:00Z';
 
 function run(state, action, data, actor = 'xiaoan', time = now) {
-  return applyWorkspaceAction(state, actor, { action, revision: state.revision, meetingId, ...data }, time);
+  return applyWorkspaceAction(state, actor, { action, revision: state.revision, meetingId, spaceId: supervisorSpaceId, ...data }, time);
 }
 
 function submit(state) {
@@ -85,7 +85,8 @@ test('separate blocks save from a shared baseline and lost responses can be retr
   assert.notEqual(first.meetings[0].document.blocks[4].text, secondEdit.text);
   assert.throws(() => save(first, 'yucheng', [edit('nov-notes', '另一場的區塊')]), /區塊已移除或變更/);
 
-  const withMember = run(second, 'saveMember', { name: '尚未加入會議', email: 'outsider@example.test' });
+  let withMember = run(second, 'saveMember', { name: '尚未加入會議', email: 'outsider@example.test' });
+  withMember = run(withMember, 'saveSpaceMember', { email: 'outsider@example.test' });
   const outsider = withMember.members.at(-1).id;
   assert.throws(() => save(withMember, outsider, [firstEdit]), /只有這場會議的與會者/);
   const inactive = run(second, 'saveMember', { memberId: 'yucheng', active: false });
@@ -156,7 +157,8 @@ test('block history enforces participant access and restore preserves deletions 
   const table = initial.meetings[0].document.blocks.find(({ id }) => id === blockId);
   const changed = run(initial, 'saveBlocks', { editEpoch: 1, blocks: [{ ...table, caption: '模擬更新', expectedRevision: 0 }] });
   const restore = { editEpoch: 1, blockId, fromRevision: 0, expectedRevision: changed.revision };
-  const withOutsider = run(changed, 'saveMember', { name: '未參與會議', email: 'observer@example.test' });
+  let withOutsider = run(changed, 'saveMember', { name: '未參與會議', email: 'observer@example.test' });
+  withOutsider = run(withOutsider, 'saveSpaceMember', { email: 'observer@example.test' });
   const outsider = withOutsider.members.at(-1).id;
   assert.throws(() => meetingBlockHistory(withOutsider, outsider, meetingId, blockId), /只有這場會議的與會者/);
   assert.throws(() => run(withOutsider, 'restoreBlock', restore, outsider), /只有這場會議的與會者/);
@@ -187,8 +189,10 @@ test('test settings reject real service identifiers and revoked reviewer blocks 
   assert.throws(() => run(original, 'saveSettings', { folder: 'https://drive.google.com/', reviewHours: 24 }), /模擬資料夾/);
   assert.throws(() => run(original, 'saveMember', { email: 'person@gmail.com', name: '測試' }), /模擬電子郵件/);
   let state = run(original, 'saveSettings', { folder: 'demo-folder', reviewHours: 48 });
-  assert.deepEqual(workspaceView(state, 'xiaoan').settings, { folder: 'demo-folder', reviewHours: 48 });
-  assert.equal(workspaceView(state, 'yucheng').settings.folder, undefined);
+  const settings = (actor) => workspaceView(state, actor).spaces.find(({ id }) => id === supervisorSpaceId);
+  assert.equal(settings('xiaoan').folder, 'demo-folder');
+  assert.equal(settings('xiaoan').reviewHours, 48);
+  assert.equal(settings('yucheng').folder, undefined);
   state = submit(run(state, 'startMeeting'));
   state = run(state, 'saveMember', { memberId: 'yucheng', active: false });
   assert.throws(() => workspaceView(state, 'yucheng'), /有效的模擬身分/);

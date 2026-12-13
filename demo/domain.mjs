@@ -45,25 +45,49 @@ function getActor(workspace, actorId) {
 
 export function workspaceView(workspace, actorId) {
   const actor = getActor(workspace, actorId);
+  const spaces = workspace.spaces.filter(({ memberIds }) => memberIds.includes(actor.id));
+  const spaceIds = new Set(spaces.map(({ id }) => id));
+  const meetings = workspace.meetings.filter(({ spaceId }) => spaceIds.has(spaceId));
+  const meetingSpaces = new Map(meetings.map(({ id, spaceId }) => [id, spaceId]));
+  const tasks = workspace.tasks.filter(({ meetingId, spaceId }) => spaceId && meetingSpaces.get(meetingId) === spaceId);
+  const memberIds = new Set([
+    actor.id,
+    ...spaces.flatMap((space) => space.memberIds),
+    ...meetings.flatMap(({ participantIds, document }) => [...participantIds, ...document.proposals.flatMap(({ ownerIds }) => ownerIds)]),
+    ...tasks.flatMap(({ ownerIds, updates }) => [...ownerIds, ...updates.map(({ actorId }) => actorId)]),
+  ]);
   return {
     revision: workspace.revision,
     actorId: actor.id,
-    members: workspace.members.map(({ email, ...person }) => actor.admin ? { ...person, email } : person),
-    meetings: workspace.meetings.map(({ blockHistory, ...meeting }) => meeting),
-    tasks: workspace.tasks,
-    settings: actor.admin ? workspace.settings : { reviewHours: workspace.settings.reviewHours },
+    spaces: spaces.map(({ id, name, memberIds, ownerId, reviewHours, folder }) => ({
+      id, name, memberIds, ownerId, reviewHours, ...(ownerId === actor.id ? { folder } : {}),
+    })),
+    members: workspace.members.filter(({ id }) => actor.admin || memberIds.has(id))
+      .map(({ email, ...person }) => actor.admin ? { ...person, email } : person),
+    meetings: meetings.map(({ blockHistory, ...meeting }) => meeting),
+    tasks,
   };
 }
 
-function findMeeting(workspace, id) {
-  const meeting = workspace.meetings.find((item) => item.id === id);
+function visibleSpace(workspace, actor, id) {
+  return workspace.spaces.find((space) => space.id === id && space.memberIds.includes(actor.id));
+}
+
+function findSpace(workspace, actor, id) {
+  const space = visibleSpace(workspace, actor, id);
+  ensure(space, '找不到這個會議空間。', 404);
+  return space;
+}
+
+function findMeeting(workspace, actor, id) {
+  const meeting = workspace.meetings.find((item) => item.id === id && visibleSpace(workspace, actor, item.spaceId));
   ensure(meeting, '找不到這場會議。', 404);
   return meeting;
 }
 
 export function finalizedRecord(workspace, actorId, meetingId) {
-  getActor(workspace, actorId);
-  const meeting = findMeeting(workspace, meetingId);
+  const actor = getActor(workspace, actorId);
+  const meeting = findMeeting(workspace, actor, meetingId);
   ensure(meeting.phase === 'final' && meeting.final, '會議定稿後才能輸出。', 409);
   const { final } = meeting;
   const review = meeting.reviews.find(({ number }) => number === final.reviewNumber);
@@ -73,7 +97,8 @@ export function finalizedRecord(workspace, actorId, meetingId) {
   const name = (id) => final.names?.[id] ?? workspace.members.find((member) => member.id === id)?.name ?? '未知成員';
   const approvals = review.roster.map((reviewer, index) => [reviewer.name, final.outcomes[index] === 'confirmed' ? '已確認' : '逾期視為同意']);
   const tracking = document.proposals.map(({ id, title, ownerIds, due }) => {
-    const taskId = workspace.tasks.find((task) => task.meetingId === meeting.id && task.reviewNumber === review.number && task.proposalId === id)?.id;
+    const taskId = workspace.tasks.find((task) => task.spaceId === meeting.spaceId && task.meetingId === meeting.id
+      && task.reviewNumber === review.number && task.proposalId === id)?.id;
     return [taskId ?? '—', title, ownerIds.map(name).join('、') || '負責人待定', due || '無期限'];
   });
   return {
@@ -148,7 +173,7 @@ function findBlock(meeting, blockId) {
 
 export function meetingBlockHistory(workspace, actorId, meetingId, blockId) {
   const actor = getActor(workspace, actorId);
-  const meeting = findMeeting(workspace, meetingId);
+  const meeting = findMeeting(workspace, actor, meetingId);
   requireParticipant(meeting, actor, '只有這場會議的與會者可以查看區塊歷程。');
   const block = findBlock(meeting, blockId);
   return {
@@ -175,7 +200,7 @@ function commitDocument(meeting, document, actor, at, restoredFrom) {
   meeting.document = document;
 }
 
-function cleanDocument(input, meeting, workspace) {
+function cleanDocument(input, meeting, space, workspace) {
   ensure(input && typeof input === 'object', '請提供有效的工作文件。');
   const { document } = meeting;
   const blocksSeen = new Set();
@@ -191,7 +216,7 @@ function cleanDocument(input, meeting, workspace) {
       ensure(proposal && typeof proposal === 'object', '追蹤草稿格式不正確。');
       const id = documentId(document.proposals, proposalsSeen, proposal.id);
       const ownerIds = [...new Set(list(proposal.ownerIds, 30))];
-      ensure(ownerIds.every((id) => activeMember(workspace, id)), '追蹤負責人必須是有效成員。');
+      ensure(ownerIds.every((id) => space.memberIds.includes(id) && activeMember(workspace, id)), '追蹤負責人必須是本空間的有效成員。');
       return { id, title: requiredText(proposal.title, 160, '請輸入追蹤事項名稱。'), ownerIds, due: date(proposal.due, true) };
     }),
     carriedTaskIds: document.carriedTaskIds,
@@ -251,11 +276,12 @@ function reviewSummary(review, now) {
 }
 
 function createMeeting(workspace, actor, input) {
+  const space = findSpace(workspace, actor, input.spaceId);
   const title = requiredText(input.title, 120, '請輸入會議名稱。');
-  const carriedTaskIds = input.carry ? workspace.tasks.filter(({ status }) => status !== 'closed').map(({ id }) => id) : [];
+  const carriedTaskIds = input.carry ? workspace.tasks.filter(({ status, spaceId }) => spaceId === space.id && status !== 'closed').map(({ id }) => id) : [];
   workspace.meetings.unshift({
-    id: randomUUID(), hostId: actor.id, recorderId: actor.id,
-    participantIds: workspace.members.filter(({ active }) => active).map(({ id }) => id),
+    id: randomUUID(), spaceId: space.id, hostId: actor.id, recorderId: actor.id,
+    participantIds: space.memberIds.filter((id) => activeMember(workspace, id)),
     phase: 'preparation', preparation: null, reviews: [], final: null,
     document: { title, date: date(input.date), carriedTaskIds, proposals: [], blocks: [
       { id: randomUUID(), type: 'heading', text: '一、會議議程' },
@@ -264,12 +290,36 @@ function createMeeting(workspace, actor, input) {
   });
 }
 
+function createSpace(workspace, actor, input) {
+  const name = requiredText(input.name, 80, '請輸入會議空間名稱。');
+  workspace.spaces.push({ id: randomUUID(), name, ownerId: actor.id, memberIds: [actor.id], folder: '', reviewHours: 24 });
+}
+
+function manageSpace(workspace, actor, id) {
+  const space = findSpace(workspace, actor, id);
+  ensure(space.ownerId === actor.id, '只有空間管理者可以變更設定與成員。', 403);
+  return space;
+}
+
 function saveSettings(workspace, actor, input) {
-  ensure(actor.admin, '只有模擬管理者可調整設定。', 403);
+  const space = manageSpace(workspace, actor, input.spaceId);
   const folder = string(input.folder, 80).trim();
   ensure(!folder || /^demo-[a-z0-9-]{1,72}$/i.test(folder), '模擬資料夾代號請使用 demo- 開頭的英數字。');
   ensure(Number.isInteger(input.reviewHours) && input.reviewHours >= 1 && input.reviewHours <= 720, '確認期限請填寫 1 至 720 小時。');
-  workspace.settings = { folder, reviewHours: input.reviewHours };
+  Object.assign(space, { folder, reviewHours: input.reviewHours });
+}
+
+function saveSpaceMember(workspace, actor, input) {
+  const space = manageSpace(workspace, actor, input.spaceId);
+  if (input.memberId) {
+    ensure(input.memberId !== space.ownerId && space.memberIds.includes(input.memberId), '無法移除這個空間成員。');
+    space.memberIds = space.memberIds.filter((id) => id !== input.memberId);
+    return;
+  }
+  const email = string(input.email, 160).trim().toLowerCase();
+  const member = workspace.members.find((item) => item.active && item.email === email);
+  ensure(member, '找不到有效的模擬帳號。');
+  if (!space.memberIds.includes(member.id)) space.memberIds.push(member.id);
 }
 
 function saveMember(workspace, actor, input) {
@@ -287,8 +337,8 @@ function saveMember(workspace, actor, input) {
 }
 
 function updateTracking(workspace, actor, input, at) {
-  const task = workspace.tasks.find(({ id }) => id === input.taskId);
-  ensure(task, '找不到追蹤事項。', 404);
+  const task = workspace.tasks.find(({ id, spaceId }) => id === input.taskId && visibleSpace(workspace, actor, spaceId));
+  ensure(task && workspace.meetings.some(({ id, spaceId }) => id === task.meetingId && spaceId === task.spaceId), '找不到追蹤事項。', 404);
   if (task.status === 'closed' && input.status === 'closed') return;
   ensure(['open', 'progress', 'closed'].includes(input.status), '追蹤狀態不正確。');
   const note = requiredText(input.note, 2000, '請輸入進度或結案說明。');
@@ -297,12 +347,13 @@ function updateTracking(workspace, actor, input, at) {
 }
 
 function applyMeetingAction(workspace, actor, input, now, at) {
-  const meeting = findMeeting(workspace, input.meetingId);
+  const meeting = findMeeting(workspace, actor, input.meetingId);
+  const space = findSpace(workspace, actor, meeting.spaceId);
   requireParticipant(meeting, actor);
   switch (input.action) {
     case 'saveDocument':
       ensure(['preparation', 'minutes'].includes(meeting.phase), '這個版本已凍結，請先退回編輯。', 409);
-      commitDocument(meeting, cleanDocument(input.document, meeting, workspace), actor, at);
+      commitDocument(meeting, cleanDocument(input.document, meeting, space, workspace), actor, at);
       break;
     case 'saveBlocks':
     case 'restoreBlock':
@@ -320,7 +371,8 @@ function applyMeetingAction(workspace, actor, input, now, at) {
       ensure(meeting.phase === 'minutes', '請先完成會議紀錄。', 409);
       const rosterIds = [...new Set(list(input.reviewerIds, 30))];
       const roster = rosterIds.map((id) => activeMember(workspace, id));
-      ensure(roster.length && roster.every((member) => member && meeting.participantIds.includes(member.id)), '請選擇仍具資格的本場與會者。');
+      ensure(roster.length && roster.every((member) => member && space.memberIds.includes(member.id)
+        && meeting.participantIds.includes(member.id)), '請選擇仍具資格的本場與會者。');
       const due = Date.parse(input.deadline);
       ensure(Number.isFinite(due) && due > now, '確認期限須晚於現在。');
       meeting.reviews.push({
@@ -353,7 +405,8 @@ function applyMeetingAction(workspace, actor, input, now, at) {
       if (meeting.phase === 'final') break;
       const review = meeting.reviews.at(-1);
       ensure(meeting.phase === 'review' && review?.number === input.reviewNumber, '請使用目前的送審版次。', 409);
-      ensure(review.roster.every(({ id }) => activeMember(workspace, id)), '確認名單有成員已停用，請退回編輯並重新送審。', 409);
+      ensure(review.roster.every(({ id }) => space.memberIds.includes(id) && activeMember(workspace, id)),
+        '確認名單有成員已停用或移出空間，請退回編輯並重新送審。', 409);
       const outcomes = reviewSummary(review, now);
       ensure(outcomes.every((status) => ['confirmed', 'expired'].includes(status)), '仍有待確認或修正意見，暫時無法定稿。', 409);
       const recordedIds = new Set([meeting.hostId, meeting.recorderId, actor.id, ...review.document.proposals.flatMap(({ ownerIds }) => ownerIds)]);
@@ -362,7 +415,7 @@ function applyMeetingAction(workspace, actor, input, now, at) {
       meeting.phase = 'final';
       for (const proposal of review.document.proposals) {
         workspace.tasks.push({ ...proposal, proposalId: proposal.id, id: `TK-${String(workspace.nextTaskNumber++).padStart(3, '0')}`,
-          meetingId: meeting.id, reviewNumber: review.number, status: 'open', updates: [] });
+          meetingId: meeting.id, spaceId: space.id, reviewNumber: review.number, status: 'open', updates: [] });
       }
       break;
     }
@@ -378,9 +431,11 @@ export function applyWorkspaceAction(workspace, actorId, input, now = Date.now()
   const next = structuredClone(workspace);
   const at = new Date(now).toISOString();
   switch (input.action) {
+    case 'createSpace': createSpace(next, actor, input); break;
     case 'createMeeting': createMeeting(next, actor, input); break;
     case 'saveSettings': saveSettings(next, actor, input); break;
     case 'saveMember': saveMember(next, actor, input); break;
+    case 'saveSpaceMember': saveSpaceMember(next, actor, input); break;
     case 'updateTracking': updateTracking(next, actor, input, at); break;
     default:
       if (applyMeetingAction(next, actor, input, now, at) === false) return workspace;

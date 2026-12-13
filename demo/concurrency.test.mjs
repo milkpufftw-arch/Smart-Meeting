@@ -1,43 +1,18 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { supervisorSpaceId } from './seed.mjs';
+import { startTestServer, testLogin } from './test-server.mjs';
 
 test('ten local actors can save independent blocks and get one winner per contested block', { timeout: 20000 }, async (t) => {
-  const folder = await mkdtemp(join(tmpdir(), 'smart-meeting-load-'));
-  const server = spawn(process.execPath, [fileURLToPath(new URL('./server.mjs', import.meta.url))], {
-    env: { ...process.env, DEMO_DATA_DIR: folder, HOST: '127.0.0.1', PORT: '0' },
-    stdio: ['ignore', 'pipe', 'inherit'],
-  });
-  t.after(async () => {
-    try {
-      if (server.pid && server.exitCode === null && server.signalCode === null) {
-        const exited = once(server, 'exit');
-        server.kill();
-        await exited;
-      }
-    } finally {
-      await rm(folder, { recursive: true, force: true });
-    }
-  });
-  const signal = AbortSignal.timeout(5000);
-  const [ready] = await Promise.race([
-    once(server.stdout, 'data', { signal }),
-    once(server, 'exit', { signal }).then(([code]) => { throw new Error(`Local demo server exited before listening (${code})`); }),
-  ]);
-  const base = ready.toString().match(/http:\/\/127\.0\.0\.1:\d+/)?.[0];
-  assert.ok(base, 'local demo server announced its listening port');
+  const { base } = await startTestServer(t);
+  const cookies = new Map();
 
   async function request(actor, input, path = input ? '/api/action' : '/api/workspace') {
     const at = performance.now();
     const response = await fetch(`${base}${path}`, {
       method: input ? 'POST' : 'GET',
       body: input && JSON.stringify(input),
-      headers: { 'X-Demo-Actor': actor, ...(input ? { 'Content-Type': 'application/json' } : {}) },
+      headers: { Cookie: cookies.get(actor), ...(input ? { 'Content-Type': 'application/json' } : {}) },
       signal: AbortSignal.timeout(5000),
     });
     const result = await response.json();
@@ -51,17 +26,26 @@ test('ten local actors can save independent blocks and get one winner per contes
   }
 
   const admin = 'xiaoan';
+  cookies.set(admin, (await testLogin(base, 'xiaoan@example.test')).cookie);
   const firstRead = await ok(admin);
   let state = firstRead.result;
   for (let i = 1; i <= 7; i++) {
+    const email = `load-${i}@example.test`;
     state = (await ok(admin, {
-      action: 'saveMember', revision: state.revision, name: `模擬成員 ${i}`, email: `load-${i}@example.test`,
+      action: 'saveMember', revision: state.revision, name: `模擬成員 ${i}`, email,
+    })).result;
+    state = (await ok(admin, {
+      action: 'saveSpaceMember', revision: state.revision, spaceId: supervisorSpaceId, email,
     })).result;
   }
-  const actors = state.members.map(({ id }) => id);
+  const members = state.members;
+  await Promise.all(members.filter(({ id }) => id !== admin).map(async ({ id, email }) => {
+    cookies.set(id, (await testLogin(base, email)).cookie);
+  }));
+  const actors = members.map(({ id }) => id);
   assert.equal(actors.length, 10);
   state = (await ok(admin, {
-    action: 'createMeeting', revision: state.revision, title: '十人併發合成會議', date: '2026-12-18',
+    action: 'createMeeting', revision: state.revision, spaceId: supervisorSpaceId, title: '十人併發合成會議', date: '2026-12-18',
   })).result;
   const [{ id: meetingId, document }] = state.meetings;
   while (document.blocks.length < actors.length) document.blocks.push({ type: 'text', text: '合成資料' });
@@ -114,7 +98,7 @@ test('ten local actors can save independent blocks and get one winner per contes
   const history = await request(admin, undefined, path);
   assert.equal(history.status, 200);
   assert.equal(history.result.versions.length, 11);
-  assert.equal((await fetch(`${base}${path}`, { signal: AbortSignal.timeout(5000) })).status, 403);
+  assert.equal((await fetch(`${base}${path}`, { signal: AbortSignal.timeout(5000) })).status, 401);
   const p95 = (times) => times.toSorted((a, b) => a - b)[Math.ceil(times.length * 0.95) - 1].toFixed(1);
-  t.diagnostic(`Cold read ${firstRead.ms.toFixed(1)} ms. Warm reads p95 ${p95(readTimes)} ms (${readTimes.length}). Successful writes p95 ${p95(writeTimes)} ms (${writeTimes.length}).`);
+  t.diagnostic(`First workspace read ${firstRead.ms.toFixed(1)} ms. Warm reads p95 ${p95(readTimes)} ms (${readTimes.length}). Successful writes p95 ${p95(writeTimes)} ms (${writeTimes.length}).`);
 });
