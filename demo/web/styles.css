@@ -67,6 +67,7 @@ main { max-width: 1420px; margin: 0 auto; padding: 35px clamp(20px, 4vw, 55px) 8
 .sign-in-title h1 { font-size: 1.85rem; }
 .sign-in-panel > p, .sign-in-examples { color: var(--muted); font-size: .9rem; }
 .sign-in-panel form { display: grid; gap: .75rem; margin-top: 1.25rem; }
+.sign-in-panel .google-sign-in { margin-top: 1.25rem; text-decoration: none; }
 .sign-in-panel label { display: grid; gap: .25rem; }
 .signin-error { color: #943832; font-size: .86rem; }
 .signin-error:empty { display: none; }

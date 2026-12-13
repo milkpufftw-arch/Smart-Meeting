@@ -35,6 +35,7 @@ let activeSpaceId;
 let noticeTimer;
 let deadlineTimer;
 let lastRoute = readRoute();
+let auth;
 
 function readRoute() { return location.hash.slice(1) || 'home'; }
 
@@ -110,6 +111,19 @@ function showSignIn(message = '') {
   sidebar.hidden = topbar.hidden = true;
   document.body.classList.remove('print-mode');
   document.body.classList.add('sign-in');
+  if (auth?.mode !== 'mock') {
+    document.title = 'Google 登入｜智慧會議';
+    const url = new URL('/auth/google', location.origin);
+    url.searchParams.set('returnTo', readRoute());
+    content.innerHTML = `<section class="sign-in-panel panel">
+      <div class="sign-in-title"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><h1>智慧會議</h1></div>
+      <p>私人測試版。使用指定的 Google 帳號驗證身分，進入合成資料的會議空間。</p>
+      <p class="signin-error" role="alert">${h(message)}</p>
+      ${auth?.ready ? `<a class="primary google-sign-in" href="${h(url.pathname + url.search)}">使用 Google 登入</a>`
+        : '<p role="status">Google 登入尚待設定。</p>'}
+      </section>`;
+    return;
+  }
   document.title = '模擬登入｜智慧會議';
   content.innerHTML = `<section class="sign-in-panel panel">
     <div class="sign-in-title"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><h1>智慧會議</h1></div>
@@ -1190,7 +1204,7 @@ signout.addEventListener('click', () => {
       lockWorkspace(false);
     }
   };
-  if (dirty) openDialog('登出模擬帳號', '<p>目前有尚未儲存的修改，登出後這些修改會清除。</p>', '登出', closeSession);
+  if (dirty) openDialog('登出智慧會議', '<p>目前有尚未儲存的修改，登出後這些修改會清除。</p>', '登出', closeSession);
   else void closeSession();
 });
 
@@ -1217,5 +1231,16 @@ window.addEventListener('beforeunload', (event) => {
   if (dirty) { event.preventDefault(); event.returnValue = ''; }
 });
 
-try { enter(await api('/api/workspace')); }
-catch (error) { showSignIn(error.status === 401 ? '' : error.message); }
+try {
+  auth = await api('/api/auth');
+  const url = new URL(location.href);
+  if (auth.mode === 'google' && url.searchParams.get('google') === 'retry') {
+    url.searchParams.delete('google');
+    history.replaceState(null, '', url.pathname + url.search + url.hash);
+    showSignIn('Google 登入未完成。請重新選擇核准的測試帳號。');
+  } else {
+    enter(await api('/api/workspace'));
+  }
+} catch (error) {
+  showSignIn(error.status === 401 ? '' : error.message);
+}

@@ -16,9 +16,11 @@
 
 依序閱讀 [AGENTS](AGENTS.md)、本頁、[專案狀態](PROJECT_STATUS.md) 和 [更新紀錄](CHANGELOG.md)。根目錄保留 v1.1 基線。後續成果見 [M0-A 報告](handoff/M0-A.md)、[v1.2 導覽](handoff/v1.2/README.md) 及 [39 項決策](handoff/v1.2/PRODUCT_REQUIREMENTS.md)。
 
-完成上述 Git 核對後，請查閱 [專案接手確認報告](handoff/TAKEOVER.md) 與 [M0-B 技術驗證紀錄](handoff/M0-B.md)。Google 沙盒的部署者端點仍待 Google 驗證與授權。
+完成上述 Git 核對後，請查閱 [專案接手確認報告](handoff/TAKEOVER.md) 與 [M0-B 技術驗證紀錄](handoff/M0-B.md)。已核對第一個測試 Gmail 可開啟 Google Drive 和 Apps Script。沙盒端點仍待帳號本人完成 Google 驗證與授權。
 
 ## 執行合成資料版
+
+管理者與與會者可依 [管理與操作手冊](demo/USER_GUIDE.md) 逐步演練帳號授權、完整會議流程與本機資料復原。
 
 使用 Node.js 22 以上版本，無須安裝套件。在專案根目錄執行 `node demo/server.mjs`，用同一台電腦的瀏覽器開啟 `http://127.0.0.1:3000`。
 
@@ -45,6 +47,22 @@
 資料存在 `demo/.data/`，該目錄排除於 Git。使用 `DEMO_DATA_DIR` 指向另一個空目錄可載入乾淨的合成資料；同一資料目錄由單一伺服器程序使用。`PORT` 可選擇本機埠號。舊版資料首次讀取時會保留 `workspace.v1.json` 備份，原會議及追蹤移入主管空間並保留識別碼。需要用舊版復原時，可將該備份複製到新的資料目錄並命名為 `workspace.json`，再從舊版啟動。模擬登入工作階段於伺服器重啟後重新建立。使用真實資料前仍須完成 Google 身分與 Drive 權限驗證。
 
 執行所有本機驗證 `node --test demo/*.test.mjs handoff/m0-b/probe/check.mjs`。單獨重跑 10 個模擬身分的併發驗證可執行 `node --test demo/concurrency.test.mjs`，測試會啟動獨立的本機暫存伺服器並輸出 API 延遲。
+
+### 用 Google 登入私人測試版
+
+此模式讓一個指定的 Gmail 以合成的陳小安角色進入會議。OAuth 只要求 `openid email`，實際 Gmail 僅供登入核對。會議、成員和通知仍使用合成身分與本機資料。使用一個新建的測試資料目錄。
+
+在 Google Auth Platform 的測試專案建立「網頁應用程式」OAuth 用戶端，加入擬登入的 Gmail 為測試使用者，將 `http://127.0.0.1:3100/auth/google/callback` 登錄為授權重新導向 URI。將下載的用戶端 JSON 保存在儲存庫外，並限制為自己的帳號可讀。以實際設定替換以下範例值。
+
+```sh
+DEMO_AUTH_MODE=google DEMO_GOOGLE_ORIGIN=http://127.0.0.1:3100 \
+  DEMO_GOOGLE_ACCOUNT=synthetic-owner@gmail.com \
+  DEMO_GOOGLE_CREDENTIALS=/path/outside/repo/client.json \
+  DEMO_DATA_DIR=/path/outside/repo/fresh-synthetic-data \
+  HOST=127.0.0.1 PORT=3100 node demo/server.mjs
+```
+
+使用啟動服務的同一台電腦或共用 Cloud 桌面的 Chrome 開啟 `http://127.0.0.1:3100`，點「使用 Google 登入」。由 Google 頁面完成帳號選擇與驗證。返回後可用合成的陳小安角色演練會議，右上角可登出。啟用 Google 模式時，原本的模擬登入碼入口關閉。若 Google 設定缺漏，私人版只顯示待設定狀態。Cloud 執行環境可用 `NODE_USE_ENV_PROXY=1` 讓 Node.js 24 採用環境已配置的對外連線代理。
 
 新對話可貼入以下指示。
 
