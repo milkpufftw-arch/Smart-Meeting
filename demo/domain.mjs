@@ -1,0 +1,251 @@
+import { randomUUID } from 'node:crypto';
+
+export class WorkspaceError extends Error {
+  constructor(message, status = 400) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function ensure(condition, message, status) {
+  if (!condition) throw new WorkspaceError(message, status);
+}
+
+function string(value, max) {
+  ensure(typeof value === 'string' && value.length <= max, `輸入格式不符或超過 ${max} 字。`);
+  return value;
+}
+
+function requiredText(value, max, message) {
+  const result = string(value, max).trim();
+  ensure(result, message);
+  return result;
+}
+
+function date(value, optional = false) {
+  if (optional && value === '') return value;
+  ensure(typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value), '日期格式不正確。');
+  const at = Date.parse(value);
+  ensure(Number.isFinite(at) && new Date(at).toISOString().slice(0, 10) === value, '日期不正確。');
+  return value;
+}
+
+function activeMember(workspace, id) {
+  return workspace.members.find((person) => person.id === id && person.active);
+}
+
+function getActor(workspace, actorId) {
+  const actor = activeMember(workspace, actorId);
+  ensure(actor, '請選擇有效的模擬身分。', 403);
+  return actor;
+}
+
+export function workspaceView(workspace, actorId) {
+  const actor = getActor(workspace, actorId);
+  return {
+    revision: workspace.revision,
+    actorId: actor.id,
+    members: workspace.members.map(({ email, ...person }) => actor.admin ? { ...person, email } : person),
+    meetings: workspace.meetings,
+    tasks: workspace.tasks,
+    settings: actor.admin ? workspace.settings : { reviewHours: workspace.settings.reviewHours },
+  };
+}
+
+function findMeeting(workspace, id) {
+  const meeting = workspace.meetings.find((item) => item.id === id);
+  ensure(meeting, '找不到這場會議。', 404);
+  return meeting;
+}
+
+function requireParticipant(meeting, actor) {
+  ensure(meeting.participantIds.includes(actor.id), '只有這場會議的與會者可以編輯。', 403);
+}
+
+function requireOfficer(meeting, actor) {
+  requireParticipant(meeting, actor);
+  ensure([meeting.hostId, meeting.recorderId].includes(actor.id), '這項操作由主持人或紀錄者執行。', 403);
+}
+
+function list(value, max) {
+  ensure(Array.isArray(value) && value.length <= max, '清單格式不正確或超過上限。');
+  return value;
+}
+
+function documentId(existing, seen, proposed) {
+  if (!proposed) return randomUUID();
+  ensure(existing.some(({ id }) => id === proposed) && !seen.has(proposed), '文件項目無效或重複。');
+  seen.add(proposed);
+  return proposed;
+}
+
+function cleanDocument(input, meeting, workspace) {
+  ensure(input && typeof input === 'object', '請提供有效的工作文件。');
+  const { document } = meeting;
+  const blocksSeen = new Set();
+  const proposalsSeen = new Set();
+  return {
+    title: requiredText(input.title, 120, '請輸入會議名稱。'),
+    date: date(input.date),
+    blocks: list(input.blocks, 150).map((block) => {
+      ensure(block && ['heading', 'text', 'table'].includes(block.type), '不支援的議程項目。');
+      const id = documentId(document.blocks, blocksSeen, block.id);
+      if (block.type !== 'table') return { id, type: block.type, text: string(block.text, 12000) };
+      const rows = list(block.cells, 30);
+      ensure(rows.length > 0 && Array.isArray(rows[0]) && rows[0].length > 0, '表格至少保留一列一欄。');
+      const cols = rows[0].length;
+      return {
+        id, type: 'table', caption: string(block.caption, 120),
+        cells: rows.map((row) => {
+          ensure(list(row, 10).length === cols, '表格須為矩形。');
+          return row.map((cell) => string(cell, 2000));
+        }),
+      };
+    }),
+    proposals: list(input.proposals, 30).map((proposal) => {
+      ensure(proposal && typeof proposal === 'object', '追蹤草稿格式不正確。');
+      const id = documentId(document.proposals, proposalsSeen, proposal.id);
+      const ownerIds = [...new Set(list(proposal.ownerIds, 30))];
+      ensure(ownerIds.every((id) => activeMember(workspace, id)), '追蹤負責人必須是有效成員。');
+      return { id, title: requiredText(proposal.title, 160, '請輸入追蹤事項名稱。'), ownerIds, due: date(proposal.due, true) };
+    }),
+    carriedTaskIds: document.carriedTaskIds,
+  };
+}
+
+function reviewSummary(review, now) {
+  return review.roster.map((member) => {
+    const response = review.responses.findLast(({ memberId }) => memberId === member.id);
+    return response?.decision ?? (now >= Date.parse(review.deadline) ? 'expired' : 'pending');
+  });
+}
+
+function createMeeting(workspace, actor, input) {
+  const title = requiredText(input.title, 120, '請輸入會議名稱。');
+  const carriedTaskIds = input.carry ? workspace.tasks.filter(({ status }) => status !== 'closed').map(({ id }) => id) : [];
+  workspace.meetings.unshift({
+    id: randomUUID(), hostId: actor.id, recorderId: actor.id,
+    participantIds: workspace.members.filter(({ active }) => active).map(({ id }) => id),
+    phase: 'preparation', preparation: null, reviews: [], final: null,
+    document: { title, date: date(input.date), carriedTaskIds, proposals: [], blocks: [
+      { id: randomUUID(), type: 'heading', text: '一、會議議程' },
+      { id: randomUUID(), type: 'text', text: '' },
+    ] },
+  });
+}
+
+function saveSettings(workspace, actor, input) {
+  ensure(actor.admin, '只有模擬管理者可調整設定。', 403);
+  const folder = string(input.folder, 80).trim();
+  ensure(!folder || /^demo-[a-z0-9-]{1,72}$/i.test(folder), '模擬資料夾代號請使用 demo- 開頭的英數字。');
+  ensure(Number.isInteger(input.reviewHours) && input.reviewHours >= 1 && input.reviewHours <= 720, '確認期限請填寫 1 至 720 小時。');
+  workspace.settings = { folder, reviewHours: input.reviewHours };
+}
+
+function saveMember(workspace, actor, input) {
+  ensure(actor.admin, '只有模擬管理者可調整成員。', 403);
+  if (input.memberId) {
+    const member = workspace.members.find(({ id }) => id === input.memberId);
+    ensure(member && member.id !== actor.id && typeof input.active === 'boolean', '無法變更這個模擬帳號。');
+    member.active = input.active;
+    return;
+  }
+  const email = string(input.email, 160).trim().toLowerCase();
+  ensure(/^[a-z0-9._%+-]+@[a-z0-9.-]+\.(test|invalid|example)$/.test(email), '模擬電子郵件請使用 .test、.invalid 或 .example。');
+  ensure(!workspace.members.some((item) => item.email === email), '這個模擬帳號已存在。');
+  workspace.members.push({ id: randomUUID(), name: requiredText(input.name, 64, '請輸入模擬姓名。'), email, admin: false, active: true });
+}
+
+function updateTracking(workspace, actor, input, at) {
+  const task = workspace.tasks.find(({ id }) => id === input.taskId);
+  ensure(task, '找不到追蹤事項。', 404);
+  if (task.status === 'closed' && input.status === 'closed') return;
+  ensure(['open', 'progress', 'closed'].includes(input.status), '追蹤狀態不正確。');
+  const note = requiredText(input.note, 2000, '請輸入進度或結案說明。');
+  task.status = input.status;
+  task.updates.push({ actorId: actor.id, at, note, status: input.status });
+}
+
+function applyMeetingAction(workspace, actor, input, now, at) {
+  const meeting = findMeeting(workspace, input.meetingId);
+  requireParticipant(meeting, actor);
+  switch (input.action) {
+    case 'saveDocument':
+      ensure(['preparation', 'minutes'].includes(meeting.phase), '這個版本已凍結，請先退回編輯。', 409);
+      meeting.document = cleanDocument(input.document, meeting, workspace);
+      break;
+    case 'startMeeting':
+      requireOfficer(meeting, actor);
+      ensure(meeting.phase === 'preparation', '會議已開始。', 409);
+      meeting.preparation = structuredClone(meeting.document);
+      meeting.phase = 'minutes';
+      break;
+    case 'submitReview': {
+      ensure(actor.id === meeting.recorderId, '只有紀錄者可送審。', 403);
+      ensure(meeting.phase === 'minutes', '請先完成會議紀錄。', 409);
+      const rosterIds = [...new Set(list(input.reviewerIds, 30))];
+      const roster = rosterIds.map((id) => activeMember(workspace, id));
+      ensure(roster.length && roster.every((member) => member && meeting.participantIds.includes(member.id)), '請選擇仍具資格的本場與會者。');
+      const due = Date.parse(input.deadline);
+      ensure(Number.isFinite(due) && due > now, '確認期限須晚於現在。');
+      meeting.reviews.push({
+        number: meeting.reviews.length + 1, document: structuredClone(meeting.document),
+        roster: roster.map(({ id, name }) => ({ id, name })),
+        deadline: new Date(due).toISOString(), responses: [],
+      });
+      meeting.phase = 'review';
+      break;
+    }
+    case 'respond': {
+      const review = meeting.reviews.at(-1);
+      ensure(meeting.phase === 'review' && review?.number === input.reviewNumber, '這個送審版本已停止收件。', 409);
+      ensure(review.roster.some(({ id }) => id === actor.id), '你不在這個版本的確認名單。', 403);
+      ensure(now < Date.parse(review.deadline), '確認期限已到。', 409);
+      ensure(['confirmed', 'correction'].includes(input.decision), '回覆類型不正確。');
+      const note = input.decision === 'correction' ? requiredText(input.note, 2000, '請填寫修正意見。') : '';
+      review.responses.push({ memberId: actor.id, decision: input.decision, note, at });
+      break;
+    }
+    case 'returnToMinutes':
+      requireOfficer(meeting, actor);
+      ensure(meeting.phase === 'review', '目前沒有可退回的送審版本。', 409);
+      meeting.reviews.at(-1).returnedAt = at;
+      meeting.phase = 'minutes';
+      break;
+    case 'finalize': {
+      requireOfficer(meeting, actor);
+      if (meeting.phase === 'final') break;
+      const review = meeting.reviews.at(-1);
+      ensure(meeting.phase === 'review' && review?.number === input.reviewNumber, '請使用目前的送審版次。', 409);
+      ensure(review.roster.every(({ id }) => activeMember(workspace, id)), '確認名單有成員已停用，請退回編輯並重新送審。', 409);
+      const outcomes = reviewSummary(review, now);
+      ensure(outcomes.every((status) => ['confirmed', 'expired'].includes(status)), '仍有待確認或修正意見，暫時無法定稿。', 409);
+      meeting.final = { reviewNumber: review.number, at, actorId: actor.id, outcomes };
+      meeting.phase = 'final';
+      for (const proposal of review.document.proposals) {
+        workspace.tasks.push({ ...proposal, proposalId: proposal.id, id: `TK-${String(workspace.nextTaskNumber++).padStart(3, '0')}`,
+          meetingId: meeting.id, reviewNumber: review.number, status: 'open', updates: [] });
+      }
+      break;
+    }
+    default:
+      throw new WorkspaceError('這項操作不受支援。');
+  }
+}
+
+export function applyWorkspaceAction(workspace, actorId, input, now = Date.now()) {
+  const actor = getActor(workspace, actorId);
+  ensure(input && typeof input === 'object', '請提供操作內容。');
+  ensure(input.revision === workspace.revision, '資料已更新。請先保留你的修改，再重新載入。', 409);
+  const next = structuredClone(workspace);
+  const at = new Date(now).toISOString();
+  switch (input.action) {
+    case 'createMeeting': createMeeting(next, actor, input); break;
+    case 'saveSettings': saveSettings(next, actor, input); break;
+    case 'saveMember': saveMember(next, actor, input); break;
+    case 'updateTracking': updateTracking(next, actor, input, at); break;
+    default: applyMeetingAction(next, actor, input, now, at);
+  }
+  next.revision += 1;
+  return next;
+}

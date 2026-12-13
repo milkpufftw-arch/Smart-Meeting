@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>智慧會議｜Smart Meeting</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/app.mjs"></script>
+</head>
+<body>
+  <a class="skip" href="#content">跳至主要內容</a>
+  <aside class="sidebar" aria-label="主選單">
+    <a class="brand" href="#home">
+      <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+      <span><strong>智慧會議</strong><small>SMART MEETING</small></span>
+    </a>
+    <nav id="navigation" aria-label="功能導覽"></nav>
+    <div class="sidebar-foot"><span class="live-dot"></span>本機模擬環境</div>
+  </aside>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="breadcrumb" id="breadcrumb">主管會議空間</div>
+      <div class="account">
+        <label for="actor">模擬身分</label>
+        <select id="actor" aria-label="模擬身分" disabled></select>
+      </div>
+    </header>
+    <main id="content" tabindex="-1">
+      <p class="loading" role="status">載入本機工作空間…</p>
+    </main>
+  </div>
+  <div id="notice" role="status" aria-live="polite" aria-atomic="true"></div>
+  <dialog id="dialog" aria-labelledby="dialog-heading"></dialog>
+</body>
+</html>
