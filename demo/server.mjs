@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { applyWorkspaceAction, finalizedRecord, maxDocumentBytes, WorkspaceError, workspaceView } from './domain.mjs';
+import { applyWorkspaceAction, finalizedRecord, maxDocumentBytes, meetingBlockHistory, WorkspaceError, workspaceView } from './domain.mjs';
 import { meetingDocx } from './docx.mjs';
 import { sampleWorkspace } from './seed.mjs';
 
@@ -86,8 +86,10 @@ async function parseRequest(request) {
 const server = createServer(async (request, response) => {
   try {
     const path = new URL(request.url, 'http://localhost').pathname;
-    const actor = request.headers['x-demo-actor'] || 'xiaoan';
+    const requestedActor = request.headers['x-demo-actor'];
+    const actor = requestedActor || 'xiaoan';
     const exportRoute = /^\/api\/meetings\/([a-z0-9-]{1,80})\/final(\.docx)?$/i.exec(path);
+    const historyRoute = /^\/api\/meetings\/([a-z0-9-]{1,80})\/blocks\/([a-z0-9-]{1,80})\/history$/i.exec(path);
     if (request.method === 'GET' && files.has(path)) {
       const [file, mime] = files.get(path);
       respond(response, 200, mime, readFileSync(join(root, 'web', file)));
@@ -97,11 +99,13 @@ const server = createServer(async (request, response) => {
       json(response, 200, workspaceView(load(), actor));
     } else if (request.method === 'GET' && exportRoute) {
       exportRecord(response, actor, exportRoute[1], exportRoute[2]);
+    } else if (request.method === 'GET' && historyRoute) {
+      json(response, 200, meetingBlockHistory(load(), requestedActor, historyRoute[1], historyRoute[2]));
     } else if (request.method === 'POST' && path === '/api/action') {
       const input = await parseRequest(request);
       // This synchronous read, revision check, and replacement run together in one server process.
       const current = load();
-      const next = applyWorkspaceAction(current, actor, input);
+      const next = applyWorkspaceAction(current, input?.action === 'restoreBlock' ? requestedActor : actor, input);
       if (next !== current) save(next);
       json(response, 200, workspaceView(next, actor));
     } else {

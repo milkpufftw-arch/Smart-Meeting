@@ -49,7 +49,7 @@ export function workspaceView(workspace, actorId) {
     revision: workspace.revision,
     actorId: actor.id,
     members: workspace.members.map(({ email, ...person }) => actor.admin ? { ...person, email } : person),
-    meetings: workspace.meetings,
+    meetings: workspace.meetings.map(({ blockHistory, ...meeting }) => meeting),
     tasks: workspace.tasks,
     settings: actor.admin ? workspace.settings : { reviewHours: workspace.settings.reviewHours },
   };
@@ -91,8 +91,8 @@ export function finalizedRecord(workspace, actorId, meetingId) {
   };
 }
 
-function requireParticipant(meeting, actor) {
-  ensure(meeting.participantIds.includes(actor.id), '只有這場會議的與會者可以編輯。', 403);
+function requireParticipant(meeting, actor, message = '只有這場會議的與會者可以編輯。') {
+  ensure(meeting.participantIds.includes(actor.id), message, 403);
 }
 
 function requireOfficer(meeting, actor) {
@@ -132,8 +132,47 @@ function versionBlock(block, current, revision) {
   return isDeepStrictEqual(block, contents) ? current : { ...block, revision };
 }
 
-function checkDocumentSize(document) {
+function blockRevision(block) {
+  return { revision: block.revision ?? 0, block: structuredClone(block), author: null, at: null };
+}
+
+function historyFor(meeting, block) {
+  return meeting.blockHistory?.[block.id] ?? [blockRevision(block)];
+}
+
+function findBlock(meeting, blockId) {
+  const block = meeting.document.blocks.find(({ id }) => id === blockId);
+  ensure(block, '找不到這個會議區塊。', 404);
+  return block;
+}
+
+export function meetingBlockHistory(workspace, actorId, meetingId, blockId) {
+  const actor = getActor(workspace, actorId);
+  const meeting = findMeeting(workspace, meetingId);
+  requireParticipant(meeting, actor, '只有這場會議的與會者可以查看區塊歷程。');
+  const block = findBlock(meeting, blockId);
+  return {
+    editEpoch: meeting.editEpoch ?? 0,
+    editable: meeting.phase === 'preparation' || meeting.phase === 'minutes',
+    currentRevision: block.revision ?? 0,
+    versions: historyFor(meeting, block),
+  };
+}
+
+function commitDocument(meeting, document, actor, at, restoredFrom) {
   ensure(Buffer.byteLength(JSON.stringify(document)) <= maxDocumentBytes, '本機工作文件超過 2 MB 上限。', 413);
+  const previousBlocks = new Map(meeting.document.blocks.map((block) => [block.id, block]));
+  for (const block of document.blocks) {
+    const previous = previousBlocks.get(block.id);
+    if (previous === block) continue;
+    const history = (meeting.blockHistory ??= {});
+    const versions = history[block.id] ??= previous ? [blockRevision(previous)] : [];
+    versions.push({
+      ...blockRevision(block), author: { id: actor.id, name: actor.name }, at,
+      ...(restoredFrom === undefined ? {} : { restoredFrom }),
+    });
+  }
+  meeting.document = document;
 }
 
 function cleanDocument(input, meeting, workspace) {
@@ -159,9 +198,20 @@ function cleanDocument(input, meeting, workspace) {
   };
 }
 
-function saveBlocks(workspace, meeting, input) {
+function checkEditEpoch(meeting, input) {
   ensure(input.editEpoch === (meeting.editEpoch ?? 0), '會議階段已變更，請先比對並載入最新版本。', 409);
+}
+
+function reviseBlock(current, edit, expectedRevision, revision) {
+  const next = versionBlock(cleanBlock(edit, current.id), current, revision);
+  ensure(next === current || (current.revision ?? 0) === expectedRevision, '同一區塊已有更新，請先比對並載入最新版本。', 409);
+  return next;
+}
+
+function saveBlocks(workspace, meeting, input, actor, at) {
+  checkEditEpoch(meeting, input);
   const blocks = list(input.blocks, 150);
+  const document = { ...meeting.document, blocks: [...meeting.document.blocks] };
   const seen = new Set();
   let changed = false;
   for (const edit of blocks) {
@@ -170,14 +220,27 @@ function saveBlocks(workspace, meeting, input) {
     const index = meeting.document.blocks.findIndex(({ id }) => id === edit.id);
     const current = meeting.document.blocks[index];
     ensure(current && edit.type === current.type, '這個區塊已移除或變更，請先比對並載入最新版本。', 409);
-    const next = versionBlock(cleanBlock(edit, current.id), current, workspace.revision + 1);
+    const next = reviseBlock(current, edit, edit.expectedRevision, workspace.revision + 1);
     if (next === current) continue;
-    ensure((current.revision ?? 0) === edit.expectedRevision, '同一區塊已有更新，請先比對並載入最新版本。', 409);
-    meeting.document.blocks[index] = next;
+    document.blocks[index] = next;
     changed = true;
   }
-  if (changed) checkDocumentSize(meeting.document);
+  if (changed) commitDocument(meeting, document, actor, at);
   return changed;
+}
+
+function restoreBlock(workspace, meeting, input, actor, at) {
+  checkEditEpoch(meeting, input);
+  ensure(Number.isSafeInteger(input.expectedRevision) && input.expectedRevision >= 0
+    && Number.isSafeInteger(input.fromRevision) && input.fromRevision >= 0, '區塊版本格式不正確。');
+  const current = findBlock(meeting, input.blockId);
+  const source = historyFor(meeting, current).find(({ revision }) => revision === input.fromRevision);
+  ensure(source, '找不到可還原的區塊版本。', 404);
+  const next = reviseBlock(current, source.block, input.expectedRevision, workspace.revision + 1);
+  if (next === current) return false;
+  const document = { ...meeting.document, blocks: meeting.document.blocks.map((block) => block === current ? next : block) };
+  commitDocument(meeting, document, actor, at, source.revision);
+  return true;
 }
 
 function reviewSummary(review, now) {
@@ -239,12 +302,12 @@ function applyMeetingAction(workspace, actor, input, now, at) {
   switch (input.action) {
     case 'saveDocument':
       ensure(['preparation', 'minutes'].includes(meeting.phase), '這個版本已凍結，請先退回編輯。', 409);
-      meeting.document = cleanDocument(input.document, meeting, workspace);
-      checkDocumentSize(meeting.document);
+      commitDocument(meeting, cleanDocument(input.document, meeting, workspace), actor, at);
       break;
     case 'saveBlocks':
+    case 'restoreBlock':
       ensure(['preparation', 'minutes'].includes(meeting.phase), '這個版本已凍結，請查看最新版本。', 409);
-      return saveBlocks(workspace, meeting, input);
+      return input.action === 'saveBlocks' ? saveBlocks(workspace, meeting, input, actor, at) : restoreBlock(workspace, meeting, input, actor, at);
     case 'startMeeting':
       requireOfficer(meeting, actor);
       ensure(meeting.phase === 'preparation', '會議已開始。', 409);
@@ -311,7 +374,7 @@ function applyMeetingAction(workspace, actor, input, now, at) {
 export function applyWorkspaceAction(workspace, actorId, input, now = Date.now()) {
   const actor = getActor(workspace, actorId);
   ensure(input && typeof input === 'object', '請提供操作內容。');
-  if (input.action !== 'saveBlocks') ensure(input.revision === workspace.revision, '資料已更新，請重新載入最新版本。', 409);
+  if (!['saveBlocks', 'restoreBlock'].includes(input.action)) ensure(input.revision === workspace.revision, '資料已更新，請重新載入最新版本。', 409);
   const next = structuredClone(workspace);
   const at = new Date(now).toISOString();
   switch (input.action) {

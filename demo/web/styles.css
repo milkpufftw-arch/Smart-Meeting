@@ -127,6 +127,7 @@ main { max-width: 1420px; margin: 0 auto; padding: 35px clamp(20px, 4vw, 55px) 8
 .block-marker { flex: 0 0 17px; font-weight: 700; font-size: .77rem; color: #718698; padding-top: 7px; }
 .block-tools { display: flex; position: absolute; right: 1px; top: -9px; z-index: 2; gap: 2px; background: white; border-radius: 5px; box-shadow: 0 0 0 1px var(--line); }
 .icon-button { min-height: 24px; min-width: 24px; background: white; color: #4a6274; padding: 1px; font-size: .84rem; }
+.block-history { padding-inline: 6px; font-size: .75rem; }
 .icon-button:hover { background: #e9f4f3; }
 .icon-button.danger:hover { color: #953b36; background: #fcf0ed; }
 .document-field { margin: 0; min-height: 32px; resize: vertical; width: 100%; padding: 5px 7px; }
@@ -206,6 +207,8 @@ fieldset { border: 1px solid var(--line); border-radius: 7px; margin: 10px 0; }
 #notice.error { background: #7e3636; }
 body:has(dialog[open]) #notice.notice { display: none; }
 dialog .modal-error { color: #8b3030; margin-top: 10px; font-size: .85rem; }
+.block-history-preview { margin-top: 12px; padding: 10px; background: #f6f9fb; border: 1px solid var(--line); border-radius: 7px; }
+.block-history-preview .document-block { min-height: 1rem; overflow-wrap: anywhere; }
 .draft-message { margin: 10px 16px; padding: 10px 12px; border: 1px solid #d4e1e8; border-radius: 7px; background: #f2f7fa; }
 .draft-message p { margin-bottom: 6px; font-size: .88rem; }
 #draft-conflict { border-color: #dfc69f; background: #fff8e9; }

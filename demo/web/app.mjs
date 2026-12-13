@@ -154,7 +154,9 @@ function editorToolbar() {
 
 function blockTools(index) {
   const last = documentDraft.blocks.length - 1;
+  const { id } = documentDraft.blocks[index];
   return `<div class="block-tools">
+    ${id ? button('歷程', 'block-history', `class="icon-button block-history" aria-label="區塊 ${index + 1} 修改歷程" data-block-id="${h(id)}"`) : ''}
     ${index > 0 ? button('↑', 'move-up', 'class="icon-button" aria-label="往上移"') : ''}
     ${index < last ? button('↓', 'move-down', 'class="icon-button" aria-label="往下移"') : ''}
     ${button('×', 'remove-block', 'class="icon-button danger" aria-label="刪除這個內容區塊"')}
@@ -515,6 +517,57 @@ async function refreshMeeting(trigger, meetingId) {
   }
 }
 
+async function openBlockHistory(trigger, meetingId) {
+  const { blockId } = trigger.dataset;
+  const requested = readRoute();
+  const requestingActor = actorId;
+  const initialStage = stage;
+  const initialWorkspace = workspace;
+  const sameView = () => requested === readRoute() && requestingActor === actorId && initialStage === stage && initialWorkspace === workspace;
+  trigger.disabled = true;
+  try {
+    const history = await api(`/api/meetings/${encodeURIComponent(meetingId)}/blocks/${encodeURIComponent(blockId)}/history`);
+    if (!sameView() || busy || dialog.open) return;
+
+    const versions = history.versions.toReversed();
+    const canRestore = history.editable && !dirty && versions.length > 1;
+    const options = versions.map((version) => {
+      const author = version.author?.name ?? '未記錄作者';
+      const status = version.revision === history.currentRevision ? ' · 目前內容' : '';
+      return `<option value="${version.revision}">修訂 ${version.revision} · ${h(author)}${status}</option>`;
+    });
+    const instruction = canRestore ? '內容有變動時會另存為新修訂，保留之前的修改。' : dirty ? '目前有未儲存的草稿。請先完成儲存，再還原舊版。' : '';
+    openDialog('區塊修改歷程', `${instruction ? `<p>${instruction}</p>` : ''}
+      <label>查看修訂<select name="version" ${versions.length === 1 ? 'disabled' : ''}>${options.join('')}</select></label>
+      <div class="block-history-preview" aria-live="polite"></div>`, canRestore ? '還原為新修訂' : '', async (data) => {
+      const fromRevision = Number(data.get('version'));
+      if (fromRevision === history.currentRevision) return false;
+      if (!await act('restoreBlock', { meetingId, blockId, fromRevision, expectedRevision: history.currentRevision, editEpoch: history.editEpoch })) return false;
+      loadMeetingDraft(workspace.meetings.find(({ id }) => id === meetingId));
+      render();
+      say('已套用所選修訂內容。');
+      return true;
+    });
+    const picker = dialog.querySelector('select[name="version"]');
+    const preview = dialog.querySelector('.block-history-preview');
+    const submit = dialog.querySelector('button[type="submit"]');
+    const showVersion = () => {
+      const version = versions.find(({ revision }) => revision === Number(picker.value));
+      const attribution = !version.author ? '既有內容，未記錄作者或日期' : version === versions.at(-1) ? `原作者 ${version.author.name}` : `修改者 ${version.author.name}`;
+      const time = version.at ? ` · ${formattedDateTime(version.at)}` : '';
+      const source = version.restoredFrom === undefined ? '' : ` · 還原自修訂 ${version.restoredFrom}`;
+      preview.innerHTML = `<p class="muted">${h(attribution + time + source)}</p>${blocksHtml([version.block])}`;
+      if (submit) submit.disabled = version.revision === history.currentRevision;
+    };
+    picker.addEventListener('change', showVersion);
+    showVersion();
+  } catch (error) {
+    if (sameView()) say(error.message, 'error');
+  } finally {
+    trigger.disabled = false;
+  }
+}
+
 function openDialog(title, body, submitLabel, handler) {
   dialog.innerHTML = `<form method="dialog" id="modal-form"><h2 id="dialog-heading">${h(title)}</h2><div class="modal-body">${body}<p class="modal-error" role="alert"></p></div><div class="actions">
     <button type="button" id="close-modal" class="secondary">${submitLabel ? '取消' : '關閉'}</button>${submitLabel ? `<button type="submit" class="primary">${h(submitLabel)}</button>` : ''}</div></form>`;
@@ -654,6 +707,7 @@ async function meetingAction(action, trigger) {
   const reviewNumber = review?.number;
   switch (action) {
     case 'refresh-meeting': await refreshMeeting(trigger, meetingId); break;
+    case 'block-history': await openBlockHistory(trigger, meetingId); break;
     case 'show-retained-draft':
       openDialog('保留的草稿', draftContents(retainedDraft.doc, retainedDraft.ids));
       break;
